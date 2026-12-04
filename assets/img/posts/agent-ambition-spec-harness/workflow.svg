@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720" role="img" aria-labelledby="awg-title awg-desc">
+<title id="awg-title">从选目标、写规格到验收的 Agent 工作流</title>
+<desc id="awg-desc">从一件真实工作出发，选一个值得解决的问题，写清范围和验收，在工作区执行一小步并留下证据。证据够就由人决定交付；不够则不下结论。能修就补检查或证据，有阻塞就记录，条件变化再回到规格重跑。</desc>
+<style>
+text{font-family:'Microsoft YaHei UI','PingFang SC','Noto Sans CJK SC',system-ui,sans-serif}
+.node{fill:#faf7ee;stroke:#4d5b52;stroke-width:1.5}.step{fill:#eee8dc;stroke:#4d5b52;stroke-width:1.5}
+.gate{fill:#f5e3d8;stroke:#a03927;stroke-width:2}
+.wire{fill:none;stroke:#4d5b52;stroke-width:2;marker-end:url(#awg-arrow)}.feedback{stroke-dasharray:7 5}
+.tag{fill:#faf7ee}.name{font-size:24px;font-weight:700;fill:#202925}.sub{font-size:17px;fill:#4d5b52}
+.label{font-size:16px;font-weight:650;fill:#4d5b52}.focus{fill:#a03927}
+@media print{main{padding:0}.frame{overflow:visible}svg{min-width:0}.mobile{display:none}}
+</style>
+<rect width="1280" height="720" fill="#faf7ee"/>
+
+<defs><marker id="awg-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z" fill="#4d5b52"/></marker></defs>
+<rect width="1280" height="720" fill="#faf7ee"/>
+<path class="wire" d="M 624 100 V 136"/>
+<path class="wire" d="M 624 216 V 252"/>
+<path class="wire" d="M 624 332 V 368"/>
+<path class="wire" d="M 624 448 V 484"/>
+<path class="wire" d="M 776 540 H 928"/>
+<path class="wire" d="M 624 596 V 624"/>
+<path class="wire feedback" d="M 400 656 H 180 V 292 H 400"/>
+<rect class="tag" x="824" y="525" width="60" height="30"/>
+<text class="label" x="854" y="546" text-anchor="middle">够</text>
+<rect class="tag" x="639" y="596" width="76" height="27"/>
+<text class="label" x="677" y="615" text-anchor="middle">不够</text>
+<rect class="tag" x="196" y="277" width="168" height="29"/>
+<text class="label" x="280" y="297" text-anchor="middle">修好或条件变化后</text>
+<rect class="node" x="508" y="48" width="232" height="52" rx="24"/>
+<text class="name" x="624" y="82" text-anchor="middle">一件真实工作</text>
+<rect class="step" x="400" y="136" width="448" height="80" rx="6"/>
+<text class="name" x="424" y="169">01　选个值得验证的目标</text>
+<text class="sub" x="424" y="195">以前太贵没试的，现在能不能先做小样？</text>
+<rect class="step" x="400" y="252" width="448" height="80" rx="6"/>
+<text class="name" x="424" y="285">02　写清范围和验收</text>
+<text class="sub" x="424" y="311">改什么、不碰什么、用什么证据判</text>
+<rect class="step" x="400" y="368" width="448" height="80" rx="6"/>
+<text class="name" x="424" y="401">03　做一小步，跑检查</text>
+<text class="sub" x="424" y="427">固定条件，保存实际配置和原始结果</text>
+<polygon class="gate" points="624,484 776,540 624,596 472,540"/>
+<text class="name focus" x="624" y="548" text-anchor="middle">证据够吗？</text>
+<rect class="node" x="928" y="508" width="276" height="64" rx="24"/>
+<text class="name" x="1066" y="548" text-anchor="middle">由人决定是否交付</text>
+<rect class="node" x="400" y="624" width="448" height="64" rx="6"/>
+<text class="name" x="424" y="652">不下结论</text>
+<text class="sub" x="424" y="676">补检查或证据；暂时做不了就记下阻塞</text>
+</svg>
