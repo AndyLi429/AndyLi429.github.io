@@ -1,0 +1,369 @@
+---
+layout: false
+title: "DeepSeek V4 怎样跑在 A5 上"
+date: 2026-12-05 16:18:00 +0800
+categories: [AI, 推理优化]
+tags: [sglang, deepseek-v4, ascend, kv-cache, moe]
+permalink: /posts/dsv4-a5/
+description: "沿着一次推理请求理解 DeepSeek V4 在 Ascend A5 上的实现，并动手切换 Attention 可见范围、PD 状态映射和 MoE 分发格式。"
+excerpt: "沿着一次推理请求理解 DeepSeek V4 在 Ascend A5 上的实现，并动手切换 Attention 可见范围、PD 状态映射和 MoE 分发格式。"
+---
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DeepSeek V4 怎样跑在 A5 上</title><meta name="description" content="用三个交互图理解 Ascend A5 上的 DeepSeek V4：混合 Attention、KV 与压缩状态、量化 MoE。"><link rel="canonical" href="https://andyli429.github.io/posts/dsv4-a5/"><style>
+:root {
+  color-scheme: light dark;
+  --paper: #f7f5ee; --card: #fffdf7; --ink: #15282d; --muted: #465d62; --line: #ced9d3;
+  --ink-dark: #e4f0ee; --muted-dark: #a9c7c4; --night: #101f24; --night-pale: #1b3238;
+  --sea: #9ce4d0; --mint: #a1e5d1; --sun: #ffcd91; --accent: #196657; --active: #dcefe7;
+  --ui: "Noto Sans SC", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+  --title: "Noto Serif SC", "Songti SC", "STSong", "SimSun", Georgia, serif;
+  --mono: "Cascadia Mono", Consolas, ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+html { scroll-padding-top: 1.4rem; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 1rem/1.78 var(--ui); }
+[hidden] { display: none !important; }
+a { color: var(--accent); text-underline-offset: .22em; }
+a:focus-visible, button:focus-visible, select:focus-visible, [tabindex]:focus-visible { outline: 3px solid #ad6718; outline-offset: 3px; }
+.skip { position: absolute; z-index: 5; inset: .5rem auto auto .5rem; padding: .5rem 1rem; background: var(--card); transform: translateY(-150%); }
+.skip:focus { transform: translateY(0); }
+p { margin: .8rem 0 1rem; }
+h1,h2,h3 { line-height: 1.25; text-wrap: balance; }
+h2 { font: 750 clamp(1.62rem, 3.6vw, 2.55rem)/1.25 var(--title); letter-spacing: -.025em; margin: 0 0 1.05rem; }
+h3 { font-size: 1.08rem; margin: 1.6rem 0 .48rem; }
+code { font: .9em/1.45 var(--mono); overflow-wrap: anywhere; }
+p code, td code, .steps code { padding: .12em .24em; border-radius: .25em; background: var(--active); }
+.hero {
+  background:
+    radial-gradient(ellipse at top right, #1e4b4b, transparent 58%),
+    repeating-linear-gradient(90deg,transparent 0,transparent 71px,#b2ded30b 72px),
+    var(--night);
+  color: var(--ink-dark);
+  border-bottom: 4px solid #83beaa;
+}
+.hero-inner { max-width: 1240px; margin: auto; padding: clamp(2.2rem, 7vw, 6.2rem) clamp(1.1rem,5vw,4.2rem); display: grid; align-items: center; gap: clamp(1.4rem,5vw,4rem); grid-template-columns: 1.12fr 1fr; }
+.eyebrow { margin: 0; color: var(--sea); font: 700 .85rem/1.3 var(--mono); letter-spacing: .05em; }
+h1 { margin: .75rem 0; font: 800 clamp(2.35rem, 5.35vw, 4.8rem)/1.04 var(--title); letter-spacing: -.05em; }
+h1 span { white-space: nowrap; }
+.dek { max-width: 35rem; color: var(--muted-dark); line-height: 1.65; font-size: clamp(1rem,2vw,1.2rem); }
+.hero-links,.choices { display: flex; flex-wrap: wrap; gap: .45rem; }
+.hero-links a { color: var(--ink-dark); border: 1px solid #689b91; background: #142f34aa; text-decoration: none; border-radius: .3rem; font-size: .85rem; padding: .25rem .55rem; }
+.hero-links a:hover { text-decoration: underline; }
+.hero-figure { display: grid; gap: .65rem; align-self: center; padding: .85rem; border: 1px solid #527a79; border-radius: .65rem; background: #101f24b0; }
+.hero-lane { display: grid; gap: .35rem; grid-template-columns: 3rem repeat(4,1fr); align-items: stretch; border-bottom: 1px solid #365b5d; padding-bottom: .55rem; }
+.hero-lane:last-child { border-bottom: 0; padding-bottom: 0; }
+.hero-lane b { align-self: center; color: var(--sea); font-size: .8rem; }
+.hero-lane span { display: grid; place-items: center; border-radius: .22rem; padding: .34rem .3rem; background: #254349; color: var(--ink-dark); text-align: center; font-weight: 650; font-size: clamp(.7rem,1.45vw,.86rem); line-height: 1.35; }
+.hero-lane:nth-child(2) span:nth-last-child(2) { background: var(--sun); color: #221f19; }
+.hero-lane :last-child { grid-column-end: -1; }
+.hero-lane:first-child :last-child,.hero-lane:last-child :last-child { grid-column-start: span 2; }
+.reading { display: grid; grid-template-columns: 170px minmax(0, 880px); justify-content: center; gap: clamp(1.2rem,3.8vw,4rem); padding: 2.5rem clamp(1rem,4vw,3rem); }
+.outline nav { position: sticky; top: 1.25rem; display: grid; padding-left: .85rem; border-left: 2px solid #a0bdb1; gap: .45rem; }
+.outline a { font-size: .88rem; color: var(--muted); text-decoration: none; }
+.outline a:hover,.outline a:focus-visible { color: var(--accent); text-decoration: underline; }
+section { padding: clamp(1.6rem,4vw,3rem) 0; border-bottom: 1px solid var(--line); }
+section:first-child { padding-top: 0; }
+.refs { display: flex; flex-wrap: wrap; column-gap: .45rem; font-size: .79rem; color: var(--muted); margin-bottom: 0; }
+.chapters,.evidence-grid { display: grid; grid-template-columns: 1fr 1fr; gap: .8rem; }
+.chapters article,.evidence-grid > div { background: var(--card); border: 1px solid var(--line); border-top: 3px solid #468a7b; padding: 1rem; border-radius: .38rem; min-width: 0; }
+.chapters article:nth-child(2) { border-top-color: #9f6f35; }
+.chapters h3,.evidence-grid h3 { margin-top: .45rem; }
+.chapters p,.evidence-grid p { margin: .45rem 0 .72rem; font-size: .92rem; }
+.pipeline { display: flex; align-items: stretch; gap: .3rem; margin: 1.2rem 0; }
+.pipeline > div { flex: 1; min-width: 0; padding: .75rem .48rem; background: var(--card); border: 1px solid var(--line); border-radius: .35rem; line-height: 1.35; }
+.pipeline small,.pipeline strong,.pipeline span,.moe-flow small,.moe-flow strong { display: block; }
+.pipeline strong { margin: .25rem 0; font-weight: 700; }
+.pipeline small,.pipeline span { font-size: .74rem; color: var(--muted); }
+.pipeline i,.moe-flow b { align-self: center; font-style: normal; color: var(--accent); }
+.workbench { margin: 1.2rem 0; padding: clamp(.85rem,2.6vw,1.35rem); border: 1px solid #42666b; border-radius: .65rem; background: var(--night); color: var(--ink-dark); }
+.workbench-title,.controls { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: .6rem 1rem; }
+.workbench-title { padding-bottom: .7rem; border-bottom: 1px solid #38575d; }
+.workbench-title h3 { margin: 0; }
+.workbench-title span,.workbench label,.workbench p { color: var(--muted-dark); }
+.workbench-title span,.workbench label { font-size: .82rem; }
+.workbench p { margin: .75rem 0 0; min-height: 1.5em; font-size: .88rem; line-height: 1.6; }
+.workbench .controls,.workbench > .choices { margin: .75rem 0; }
+.choices button, select { font: 700 .82rem/1.4 var(--ui); padding: .42rem .6rem; min-height: 2.1rem; color: var(--ink-dark); background: var(--night-pale); border: 1px solid #567a7b; border-radius: .33rem; }
+.choices button { cursor: pointer; }
+.choices button:hover { border-color: var(--mint); }
+.choices button[aria-pressed="true"] { background: var(--mint); color: var(--night); border-color: var(--mint); }
+.workbench select { margin-inline-start: .25rem; }
+.visibility { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: .45rem; }
+.visibility > div,.moe-flow > div { padding: .6rem .55rem; background: var(--night-pale); border: 1px solid #456b6e; border-radius: .35rem; line-height: 1.45; min-width: 0; }
+.visibility span,.moe-flow small { display: block; color: var(--muted-dark); font-size: .74rem; }
+.visibility strong,.moe-flow strong { color: var(--sea); font-size: clamp(.84rem,2vw,1.18rem); overflow-wrap: anywhere; }
+.visibility > div:last-child strong,.moe-flow > div:nth-last-child(3) strong { color: var(--sun); }
+table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: .87rem; background: var(--card); margin-block: 1rem 1.1rem; }
+th,td { text-align: left; vertical-align: top; padding: .48rem .55rem; border: 1px solid var(--line); overflow-wrap: anywhere; }
+thead th { background: var(--active); }
+thead th:first-child { width: 19%; }
+#attention th:last-child { width: 39%; }
+#cache thead th:nth-child(2) { width: 49%; }
+.bytes { display: flex; gap: 3px; margin-block: .85rem; background: var(--night); padding: .36rem; border-radius: .5rem; color: var(--night); }
+.bytes > div { display: grid; place-content: center; text-align: center; border-radius: .28rem; padding: .5rem .25rem; line-height: 1.25; }
+.bytes .rope { flex: 128; background: #a3d6ee; }
+.bytes .nope { flex: 448; background: var(--mint); }
+.bytes .pad { flex: 64; background: var(--sun); min-width: 5rem; }
+.bytes strong { font: 800 clamp(.85rem,2vw,1.2rem)/1.3 var(--mono); }
+.bytes span { font-size: .76rem; }
+.ring-view { overflow-x: auto; margin-top: .65rem; border-radius: .3rem; }
+.ring-view table { margin: 0; table-layout: auto; min-width: 335px; font: .78rem/1.4 var(--mono); color: var(--ink-dark); background: var(--night-pale); }
+.ring-view :is(th,td) { text-align: center; border-color: #456b6e; padding: .34rem; }
+.ring-view th { color: var(--sea); }
+.ring-view .wrap { color: var(--sun); background: #514035; }
+.mini-flow { display: flex; flex-wrap: wrap; align-items: center; gap: .42rem; padding: .75rem; background: var(--card); border: 1px solid var(--line); border-radius: .38rem; }
+.mini-flow code { background: var(--active); padding: .18rem .25rem; }
+.moe-flow { display: grid; align-items: stretch; grid-template-columns: 1fr auto 1.15fr auto 1.15fr auto 1fr; gap: .35rem; }
+.moe-flow b { color: var(--sea); }
+.steps { padding-left: 1.4rem; }
+.steps li { padding-left: .25rem; margin-bottom: .55rem; }
+footer { padding: 1rem; text-align: center; color: var(--muted); font-size: .8rem; }
+@media (prefers-color-scheme: dark) {
+ :root { --paper:#17272b;--card:#1f3438;--ink:#e6efeb;--muted:#becfca;--line:#41605d;--accent:#95dfc8;--active:#274941; }
+}
+@media (max-width: 880px) {
+  .reading { display: block; max-width: 770px; margin: auto; padding-top: 1rem; }
+  .outline { margin-bottom: 1.45rem; padding: .5rem 0; border-bottom: 1px solid var(--line); }
+  .outline nav { position: static; display: flex; flex-wrap: wrap; gap: .3rem 1.05rem; border: 0; padding: 0; }
+  .hero-inner { gap: 1rem; }
+}
+@media (max-width: 620px) {
+  .hero-inner,.chapters,.evidence-grid { grid-template-columns: 1fr; }
+  .pipeline { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .pipeline i,.moe-flow b { display: none; }
+  .moe-flow { grid-template-columns: 1fr 1fr; }
+  th,td { padding: .38rem .35rem; }
+  table { font-size: .78rem; }
+  .hero-lane { grid-template-columns: 2.6rem repeat(4,minmax(0,1fr)); }
+}
+</style></head><body><a class="skip" href="#story">跳到正文</a>
+<header class="hero">
+  <div class="hero-inner">
+    <div class="hero-copy">
+      <p class="eyebrow">SGLang × Ascend Atlas A5</p>
+      <h1>DeepSeek V4<br>怎样跑在 <span>A5 上</span></h1>
+      <p class="dek">一次生成要过两道关。Attention 得知道该读哪几段历史，MoE 得把激活按专家排好，再用正确的量化格式做两次矩阵乘。</p>
+      <div class="hero-links"><a href="/">Peihan Li 的博客首页</a><a href="#attention">看 Attention 怎么读</a><a href="#moe">看 MoE 怎么算</a></div>
+    </div>
+    <div class="hero-figure" aria-label="DSV4 A5 的 Attention 与 MoE 数据流">
+      <div class="hero-lane"><b>历史</b><span>原始窗口</span><span>C4 / C128</span><span>共享 KV Attention</span></div>
+      <div class="hero-lane"><b>专家</b><span>路由与分发</span><span>GMM1</span><span>SwiGLU + MXFP8</span><span>GMM2</span></div>
+      <div class="hero-lane"><b>执行</b><span>量化布局</span><span>页表与状态</span><span>图重放</span></div>
+    </div>
+  </div>
+</header>
+
+<div class="reading">
+<aside class="outline"><nav aria-label="文章目录">
+<a href="#overview">A5 实现概览</a><a href="#layer">完整一层</a><a href="#attention">混合注意力</a><a href="#cache">KV 与压缩状态</a><a href="#replay">PD / MTP / Graph</a><a href="#linear">MXFP8 Linear</a><a href="#moe">共享 MoE runner</a><a href="#verify">怎么验证</a>
+</nav></aside>
+<main id="story">
+<section id="overview">
+<h2>把 V4 接到 A5，需要对齐哪些接口</h2>
+<div class="chapters">
+  <article><h3>Attention · 按位置读历史</h3><p>模型决定哪些历史可见。SGLang 把这些位置转成页表、稀疏索引和压缩状态，再交给 A5 算子。</p></article>
+  <article><h3>MoE · 按专家算前馈</h3><p>分发器把 token 按专家排好。共享 runner 接过激活、权重、scale 和分组计数，串起两次矩阵乘与中间的激活。</p></article>
+</div>
+<h3>运行时、算子库和通信各管什么</h3>
+<p>SGLang 选择模型路径、分配缓存并生成 metadata。<code>sgl-kernel-npu</code> 提供自定义 Attention、Compressor 和融合激活等算子的实现或接入。<code>torch_npu</code> 和 CANN 提供 MX 量化、矩阵乘等接口。DeepEP 用于专家跨卡分发。Prefill 与 Decode 分离时，传输服务负责移交缓存和压缩状态。</p>
+<p class="refs"><a href="https://arxiv.org/html/2606.19348v1#S2">DeepSeek V4 技术报告 §2</a> · <a href="https://github.com/sgl-project/sglang">SGLang</a> · <a href="https://github.com/sgl-project/sgl-kernel-npu/blob/main/python/deep_ep/README.md">DeepEP 实现与运行模式</a></p>
+</section>
+
+<section id="layer">
+<h2>跟一个 token 穿过 V4 的一层</h2>
+<p>Prompt 进 Prefill 后按层建立缓存。Decode 复用缓存，继续处理新 token。以 DeepSeek V4 为例，一层里先用 Attention 读取历史，再用 MoE FFN 更新表示。mHC 将两次子层计算接入多路残差流。下面从这一层出发，跟着一个请求看缓存如何建立、怎样交接，以及 token 如何在专家里完成计算。</p>
+<div class="pipeline" aria-label="V4 一层的计算顺序">
+  <div><small>多路残差</small><strong>mHC pre</strong><span>聚合并归一化</span></div><i>→</i>
+  <div><small>记忆读取</small><strong>Attention</strong><span>Q、共享 KV 和输入页表</span></div><i>→</i>
+  <div><small>更新残差</small><strong>mHC post / pre</strong><span>进入 FFN 前重新聚合</span></div><i>→</i>
+  <div><small>专家计算</small><strong>MoE FFN</strong><span>路由专家加共享专家</span></div><i>→</i>
+  <div><small>下一层</small><strong>mHC post</strong><span>回写多路残差</span></div>
+</div>
+<h3>mHC 管残差流，MQA 管 KV 头</h3>
+<p><strong>mHC</strong> 将子层输入从多路残差聚合到单路。子层结果再按权重注入多路，并与混合后的旧残差相加。可写成 <code>X′ = B·X + C·F(A·X)</code>，其中残差混合矩阵 <code>B</code> 的行与列都归一化。A5 的 mHC 后处理需要符合算子的批维约定。</p>
+<p><strong>MQA</strong> 的多头 Q 共用一个 KV 头，同一 KV 向量用作 K 和 V。模型从低秩 Q 投影出 Q，再做每头 RMSNorm 和部分 RoPE。NPU 路径在一轮 forward 内按 RoPE 配置预取 BF16 cos/sin，Q、KV 和 C4 indexer 可复用。memo 验证 positions 对象匹配，避免把同形状的上一轮位置误用到 MTP。</p>
+<p>启动时 <code>--attention-backend dsv4</code> 经注册表选择 <code>DeepseekV4AscendAttnBackend</code>。<code>is_npu_arch35()</code> 缓存 ACL 设备能力查询，用来分流 A5 专用算子和缓存路径。模型层负责编排 Q/KV/压缩/输出投影，backend 负责本轮元数据与算子调用。</p>
+<p class="refs"><a href="https://arxiv.org/html/2606.19348v1#S2">DeepSeek V4 技术报告 §2</a></p>
+</section>
+
+<section id="attention">
+<h2>混合 Attention 如何决定看哪里</h2>
+<p>每层先保留最近窗口的原始 KV。早期 SWA 层只用窗口。CSA 层每 4 个 token 输出一个压缩向量，并用 Lightning Indexer 为各 query 选 top-k。HCA 层每 128 个 token 输出一个压缩向量，对因果可见的压缩历史做稠密读取。三种路径按层型选择。</p>
+<div class="workbench" id="attention-demo">
+  <div class="workbench-title"><h3>查看一个 query 的可见范围</h3><span>教学示例 · 窗口 128 / Top-K 512 · 从 0 开始编号</span></div>
+  <div class="controls">
+    <div class="choices" role="group" aria-label="Attention 层型"><button data-attn="swa" aria-pressed="false">SWA</button><button data-attn="c4" aria-pressed="true">CSA · C4</button><button data-attn="c128" aria-pressed="false">HCA · C128</button></div>
+    <label>Query 位置 <select id="query-pos"><option>126</option><option>127</option><option>131</option><option>255</option><option selected>4095</option></select></label>
+  </div>
+  <div class="visibility"><div><span>原始窗口</span><strong id="swa-value">t3968–t4095</strong></div><div><span>完整的压缩候选</span><strong id="cmp-value">1,024 行</strong></div><div><span>最多送入 Attention</span><strong id="attend-value">512 行</strong></div></div>
+  <p id="attn-note" aria-live="polite"></p>
+</div>
+<p>位置 <code>p</code> 已看到 <code>p+1</code> 个 token。压缩比为 <code>r</code> 时，已闭合的组数是 <code>⌊(p+1)/r⌋</code>。例如 <code>p=126→127</code> 时第一条 C128 才解锁。C4 的重叠压缩会借用上一组已有的历史，输出仍每 4 项产生一次，未来未闭合的组不会泄露。</p>
+<table><thead><tr><th>层型</th><th>局部访问</th><th>压缩访问</th><th>A5 backend 的关键输入</th></tr></thead><tbody>
+<tr><th>SWA</th><td>包含当前 token 的滑动窗口</td><td>无</td><td><code>ori_block_table</code> 和滑动窗口掩码，右窗口为 0</td></tr>
+<tr><th>CSA · C4</th><td>同样的窗口</td><td>每个 query 在因果可用行中做 Top-K</td><td><code>cmp_block_table</code>、<code>cmp_sparse_indices</code> 与压缩侧因果掩码</td></tr>
+<tr><th>HCA · C128</th><td>同样的窗口</td><td>所有可见的 C128 行</td><td><code>cmp_block_table</code>，稀疏索引为空，仍用压缩侧因果范围</td></tr>
+</tbody></table>
+<h3>Indexer 只决定地址，主 Attention 才聚合内容</h3>
+<p>C4 indexer 有自己的低维压缩 K。它从 <code>q_lora</code> 投影出 indexer Q，应用 RoPE 与 Hadamard 旋转，动态量化成 E4M3。A5 的 indexer 缓存是 FP8 K 与独立 FP32 scale，<code>custom.npu_quant_lightning_indexer</code> 根据请求页表和有效长度打分，输出压缩索引。主 Attention 仍从自己的 512 维共享 KV 缓存取向量。</p>
+<p>主算子用 <code>TND</code> 的 Q 和 <code>PA_ND</code> 的分页 KV，将原始窗口与选中的压缩项放入同一次归一化。<code>sinks</code> 为每头额外添加一个分母项，value 贡献为零。读指令是 <code>custom.npu_kv_quant_sparse_attn_sharedkv</code>，其配套 metadata 算子生成调度信息，输入还包括 <code>cu_seqlens_q</code>、有效 KV 长度和页表。</p>
+<p class="refs"><a href="https://arxiv.org/html/2606.19348v1#S2">DeepSeek V4 技术报告 §2</a> · <a href="https://github.com/sgl-project/sgl-kernel-npu/blob/main/docs/api/zh/operators/attention/kv_quant_sparse_attn_sharedkv.md">量化共享 KV 算子说明</a></p>
+</section>
+
+<section id="cache">
+<h2>压缩行、KV 页和状态行是三种东西</h2>
+<h3>先产生一条压缩 KV</h3>
+<p>压缩器从隐藏状态生成 KV 和 gate/score。对已闭合组，用带位置偏置的 gate 在位置维做逐特征 softmax，聚合 KV 后做 RMSNorm 和 RoPE。C4 的 <code>coff=2</code> 保留重叠所需的上一组数据，C128 的 <code>coff=1</code>。跨 chunk、跨 decode step 的未完成组通过 FP32 KV/score 状态接续。新产出行数为 <code>⌊Lnew/r⌋ − ⌊Lold/r⌋</code>。</p>
+<p>A5 的 Compressor 可以按请求管理循环状态。调用方传起始位置、有效长度和一维请求 bank 表。算子用 <code>req_pool_idx</code> 找到这个请求的 bank，再按绝对位置算出 ring 内的偏移。按显式状态行寻址的实现则由调用方提供行表。看接口时，页表和状态 bank 表要分开读。</p>
+<h3>写成 A5 Attention 可直接读取的 640 B</h3>
+<div class="bytes" role="img" aria-label="A5 每条共享 KV 共 640 字节，前 128 字节 BF16 RoPE，之后 448 字节 FP8 NoPE、7 字节 scale、57 字节 padding">
+  <div class="rope"><strong>128 B</strong><span>RoPE · BF16</span></div>
+  <div class="nope"><strong>448 B</strong><span>NoPE · FP8</span></div>
+  <div class="pad"><strong>64 B</strong><span>scale 7 + pad 57</span></div>
+</div>
+<p>以 512 维的共享 KV 为例，448 个 NoPE 每 64 个共享一个 1 B 指数 scale，64 个 RoPE 维度保持 BF16。<code>128 + 448 + 7 = 583 B</code>，按 128 B 对齐得到 <strong>640 B</strong>。同维的 BF16 向量占 1024 B。这个例子只计算一条 KV 行的存储，整网显存还包括页表、状态池和各类缓冲区。buffer 的 FP8 dtype 是承载字节的视图，行内还有 BF16、scale 和 padding。</p>
+<p>写侧通过 slot mapping 把 SWA、C4 或 C128 的主 KV 量化并写入对应槽位。读侧按同样的行布局解释 NoPE、RoPE 和 scale。C4 indexer 另有一份 FP8 K 和 FP32 scale 缓存，服务于候选打分。</p>
+<table><thead><tr><th>缓存对象</th><th>地址怎么来</th><th>接在哪里</th></tr></thead><tbody>
+<tr><th>SWA 原始 KV</th><td>full slot → SWA slot；窗口页表给读侧</td><td>存最近 token 的原始共享 KV</td></tr>
+<tr><th>C4 主 KV 与 indexer</th><td>页边界对齐；闭合组的 <code>full_slot // 4</code>，原始页有多行时，C4 原生页的行数为原始页的四分之一</td><td>同逻辑压缩位置，两类内容各有缓冲区</td></tr>
+<tr><th>C128 主 KV</th><td>独立分页分配；<code>req_to_c128_sidecar</code> 记录页号</td><td>按压缩池自己的尺寸查表</td></tr>
+<tr><th>C4/C128 压缩状态</th><td>A5 请求 bank 和绝对 token 位置映射到 FP32 ring 行</td><td>供后续压缩，保存投影后的 KV 与 score</td></tr>
+</tbody></table>
+<p class="refs"><a href="https://github.com/sgl-project/sgl-kernel-npu/blob/main/docs/api/zh/operators/attention/compressor.md">Compressor 算子参考</a> · <a href="https://github.com/sgl-project/sgl-kernel-npu/blob/main/docs/api/zh/operators/mem_cache/kv_compress_epilog.md">KV 写入布局</a></p>
+</section>
+
+<section id="replay">
+<h2>一个请求换了设备，位置语义仍然跟着它</h2>
+<h3>PD 交接，复制仍会用到的状态行</h3>
+<p>对于 A5 C4，Prefill 和 Decode 可以用不同大小的 ring。例如 Decode 侧要给推测解码留出空间。C4 Attention 和 Indexer 的历史状态按行传输，C128 KV 页按独立页表寻址，C128 的压缩状态与 SWA 原始窗口也各有传输组件。流水线并行时，各 stage 只处理自己所在层的数据。</p>
+<div class="workbench" id="ring-demo">
+  <div class="workbench-title"><h3>同一逻辑位置，两个物理 ring</h3><label>已写 token 数 <select id="ring-length"><option>3</option><option>8</option><option selected>11</option><option>17</option></select></label></div>
+  <p class="ring-rule"><code>row = bank × ring_size + position mod ring_size</code></p>
+  <div class="ring-view" tabindex="0" aria-label="C4 状态传输行表" id="ring-map"></div>
+  <p id="ring-note" aria-live="polite"></p>
+</div>
+<p>取教学示例中的前缀长度 11。C4 要保留最近 <code>11 mod 4 + 4 = 7</code> 个历史位置，即 4…10。Prefill bank 3、ring 8 的源行在位置 8 绕回。Decode bank 5、ring 16 得到另一组物理行。传输按同一逻辑位置配对，Decode 可以接着压缩。实际保留数量还会受序列起点截断。</p>
+<h3>Target verify，跨过边界才生成新压缩行</h3>
+<p>MTP/NextN 在 EAGLE 调度里提出候选，target verify 统一校验。假设已提交前缀长 126，候选位置是 126、127、128，检查长度是 127、128、129。只有长度 128 同时闭合 C4 和 C128；压缩 RoPE 用组起点，分别是 <code>127 + 1 − 4 = 124</code> 和 <code>127 + 1 − 128 = 0</code>。完成组、接受 token、分配过的 slot 是三种状态，运行时要靠有效长度和写入 metadata 把它们接起来。</p>
+<p>图重放复用固定地址的 buffer。每次重放都把本批请求的 bank id 写入图缓冲区。页表变短时，要将共享缓冲区中多出来的旧列清为无效值。普通 EAGLE verify 的压缩位置用设备侧 <code>cumsum(keep) − 1</code> 找稳定序号，再 <code>scatter_add_</code> 到定长缓冲区，避免动态 <code>nonzero</code> 和设备到主机的长度读取。零长度 padding 请求不产生位置；eager 下没有有效压缩行就跳过写入，graph 下保持静态形状。这里的 NPU 图也沿用了部分 <code>cuda_graph</code> 命名。</p>
+<p class="refs"><a href="https://github.com/sgl-project/sgl-kernel-npu/blob/main/docs/api/zh/operators/attention/compressor.md">循环状态与起始位置约定</a></p>
+</section>
+
+<section id="linear">
+<h2>同样是 FP8，Linear 和 KV 的 scale 合同不同</h2>
+<p>以使用 block FP8 权重的 V4 checkpoint 为例，常规 Linear 是 E4M3 block FP8，使用 <code>128×128</code> 的 UE8M0 scale。Arch35 加载时保留 FP8 元素位值，将 scale 扩展成每输出通道、每 32 个 K 元素一组，再打包成 <code>[K/64, N, 2]</code> 并提供 <code>[K,N]</code> 权重视图。若加载器已经把指数转成 FP32 的精确 2 的幂，适配代码从 FP32 指数位恢复字节。这里是权重布局重解释。激活才在每次 Linear 中动态 MX 量化。</p>
+<div class="mini-flow"><code>BF16 / FP16 activation</code><span>→</span><code>npu_dynamic_mx_quant</code><span>→</span><code>npu_quant_matmul</code><span>→</span><code>BF16 / FP16 output</code></div>
+<p>输入宽度为 <code>K</code> 时，Linear 或 MoE 的 MX 激活每行有 <code>K/32</code> 个 E8M0 scale。宽度可整除 64 时，相邻两组 scale 可排成 <code>[K/64,2]</code>。A5 KV 的 64 元素一组是 KV 算子的专用格式；C4 indexer 则使用独立 FP32 scale。相同的 FP8 载荷能搭配不同长度、类型与位置的 scale，算子不能只看 dtype 就交换缓冲区。</p>
+<p>Attention 输出先在 RoPE 子空间做逆旋转，再按组走 <code>wo_a → wo_b</code>。令 <code>G</code> 为本地分组数、<code>D</code> 为每组拼接宽度、<code>R</code> 为组投影秩。A5 特化把 <code>wo_a</code> 权重排成 <code>[G,D,R]</code>，scale 为 <code>[G,D/64,R,2]</code>，调用 <code>npu_transpose_quant_batchmatmul</code> 得到各组 BF16 输出。随后拼接并经 <code>wo_b</code> 回到模型隐藏维。加载与构造用同一特化条件，避免 checkpoint 权重被提前解成 BF16。</p>
+<p class="refs"><a href="https://www.opencompute.org/documents/ocp-microscaling-formats-mx-v1-0-spec-final-pdf">OCP MX 格式规范</a> · <a href="https://arxiv.org/html/2606.19348v1#S2">DeepSeek V4 技术报告 §2</a></p>
+</section>
+
+<section id="moe">
+<h2>MoE 怎样接入共享 Ascend runner</h2>
+<p>每个 token 选择一组路由专家，输出再与共享专家的结果相加。V4 的部分前置层根据 token id 做 hash 路由，后续层用模型 gate 评分。dispatcher 将 token 按专家重排。TP 侧由本地路由内核组织，DeepEP 的 EP 路径还要跨 rank dispatch 和 combine。GMM 一次接收按专家分组的行数据及 <code>expert_tokens</code>，每组用自己的权重。</p>
+<div class="workbench" id="moe-demo">
+  <div class="workbench-title"><h3>切换 dispatch，观察 GMM1 的输入</h3><span>示例 · 两种 GMM1 输入格式</span></div>
+  <div class="choices" role="group" aria-label="MoE 分发路径"><button data-moe="tp" aria-pressed="false">Ascend TP</button><button data-moe="normal" aria-pressed="true">DeepEP Normal</button><button data-moe="ll" aria-pressed="false">DeepEP Low Latency</button></div>
+  <div class="moe-flow"><div><small>Dispatcher</small><strong id="dispatch-value">BF16</strong></div><b>→</b><div><small>GMM1 · w13</small><strong id="gmm-value">就地量化后计算</strong></div><b>→</b><div><small>限幅 SwiGLU</small><strong>MXFP8 + scale</strong></div><b>→</b><div><small>GMM2 · w2</small><strong>BF16 输出</strong></div></div>
+  <p id="moe-note" aria-live="polite"></p>
+</div>
+<h3>权重装载留给模型，计算交给共享 runner</h3>
+<p>V4 的装载适配器读取 FP4 权重与 E8M0 scale，转换到 A5 GMM 所需的格式，再交给共享 Ascend <code>MoeRunner</code>。Ascend TP 和 DeepEP 可以各自组织分发与合并。进入 runner 时，它们提供统一的激活、scale 和专家分组信息。</p>
+<p>每字节保存两个 FP4 值。若逻辑权重为 <code>[E,N,K]</code>，checkpoint 打包形状为 <code>[E,N,K/2]</code>，有 <code>[E,N,K/32]</code> 的原始指数 scale。共享 <code>prepare_w4a8_mxfp_weight</code> 用 NPU format cast 和转置安排权重，将 scale 排成 <code>[E,K/64,N,2]</code>。dtype 参数里有 FP8 载体与 FP4 输入元素类型，两者共同描述内核要读的打包数据。</p>
+<h3>按专家分行、两次 GMM、中间限幅并重量化</h3>
+<ol class="steps">
+ <li><strong>GMM1（w13）</strong> 将每个专家的 gate 和 up 一次算出。<code>w4a8_mxfp_gmm</code> 在输入无 scale 时动态量化，给了 scale 就用收到的 MXFP8 激活。</li>
+ <li><strong>限幅 SwiGLU</strong> 用模型配置的阈值 <code>L</code> 计算 <code>SiLU(min(gate,L)) × clip(up,−L,L)</code>，并按每 32 个激活值输出一个 E8M0 scale。<code>NPUSwigluMxfp8Quant</code> 调 <code>torch.ops.npu.swiglu_group_quant</code>，同时完成激活和重新量化。</li>
+ <li><strong>GMM2（w2）</strong> 直接吃上一步的 FP8 激活和 scale，通常输出 BF16，由 combine 恢复 token 顺序并按路由权重加和。</li>
+</ol>
+<p>举例，排好的专家行计数为 <code>[2,0,1]</code>，有效行数是 3。累计终点表是 <code>[2,2,3]</code>，两份表的含义不同。runner 与激活算子对计数格式的枚举编号可以不同，包装层需要显式转换。这个激活路径接收逐专家计数。通过有效行计数，激活跳过末尾对齐行，不再需要旧路径单独构造 routed-MoE padding mask。</p>
+<p>图里的 DeepEP Normal 路径先传 BF16，到 GMM1 前再量化。支持 MXFP8 传输的 A5 Low Latency 路径可以直接把激活和 scale 交给 GMM1。实际格式由服务配置和 DeepEP 运行时能力决定。把 GMM1 和 SwiGLU 进一步融合时，内核也要实现 V4 所需的 <code>swiglu_limit</code>。</p>
+<p class="refs"><a href="https://github.com/sgl-project/sgl-kernel-npu/blob/main/docs/api/zh/operators/activation/swiglu_group_quant.md">AscendC 激活算子说明</a> · <a href="https://github.com/sgl-project/sgl-kernel-npu/blob/main/python/deep_ep/README.md">DeepEP 实现与运行模式</a> · <a href="https://www.opencompute.org/documents/ocp-microscaling-formats-mx-v1-0-spec-final-pdf">OCP MX 格式规范</a></p>
+</section>
+
+<section id="verify">
+<h2>怎么验证位置和数值都对</h2>
+<div class="evidence-grid">
+  <div><h3>先验对齐</h3><p>对照同一个 query 的窗口、闭合组和稀疏候选。跨 Prefill / Decode 交接时，检查两边的物理行是否对应同一个 token 位置。</p></div>
+  <div><h3>再验计算</h3><p>对照权重和激活的 scale 排布，分别比对 GMM1、限幅 SwiGLU 与 GMM2。最后用同一模型、负载和并行配置验证端到端结果。</p></div>
+</div>
+<p>排查 Attention 时，从逻辑位置追到物理页，再确认压缩状态是否接续。排查 MoE 时，从专家计数追到激活和 scale，再看两次 GMM 的结果。这样可以先定位是哪一份数据出了问题，再去看算子 trace。</p>
+</section>
+</main></div>
+<footer>DeepSeek V4 · SGLang · Ascend Atlas A5</footer><script>
+const number = new Intl.NumberFormat("zh-CN");
+const fmt = (value) => number.format(value);
+const get = (id) => document.getElementById(id);
+const attnRatio = { swa: 0, c4: 4, c128: 128 };
+const moeModes = {
+  tp: ["BF16", "动态 MXFP8 量化", "本地 Ascend TP 路由输出 BF16。GMM1 前量化，结果由本地 finalize routing 还原。"],
+  normal: ["BF16", "动态 MXFP8 量化", "本示例中 DeepEP Normal 传输 BF16。GMM1 收到激活和逐专家 token 数，在计算前生成 MXFP8 与 scale。"],
+  ll: ["MXFP8 + scale", "复用收到的 scale", "支持 MXFP8 传输时，A5 Low Latency 可经 DeepEP 传 MXFP8 与 E8M0 scale。GMM1 直接消费已量化输入。"]
+};
+let mode = "c4";
+
+function updateAttention() {
+  const p = Number(get("query-pos").value);
+  const first = Math.max(0, p - 127);
+  const r = attnRatio[mode];
+  const closed = r ? Math.floor((p + 1) / r) : 0;
+  const selected = mode === "c4" ? Math.min(closed, 512) : closed;
+  get("swa-value").textContent = "t" + first + "–t" + p;
+  get("cmp-value").textContent = fmt(closed) + " 行";
+  get("attend-value").textContent = fmt(selected) + " 行";
+  let description = "原始窗口中有 " + (p - first + 1) + " 个 token。";
+  if (mode === "c4") description += " Indexer 只在已闭合组中打分，最多选择 512 行。";
+  if (mode === "c128") description += closed ? " HCA 稠密读取已闭合的 C128 行。" : " 第一个 C128 压缩组仍在积累。";
+  if (r && closed) description += " 最近闭合组覆盖 t" + ((closed - 1) * r) + "–t" + (closed * r - 1) + "。";
+  get("attn-note").textContent = description;
+}
+
+function updateRing() {
+  const length = Number(get("ring-length").value);
+  const first = Math.max(0, length - (length % 4 + 4));
+  const table = document.createElement("table");
+  const rowSpecs = [
+    ["逻辑位置", (p) => p],
+    ["Prefill 行", (p) => 3 * 8 + p % 8],
+    ["Decode 行", (p) => 5 * 16 + p % 16]
+  ];
+  for (const [i, [label, valueAt]] of rowSpecs.entries()) {
+    const row = table.insertRow();
+    const th = document.createElement("th");
+    th.scope = "row";
+    th.textContent = label;
+    row.append(th);
+    for (let p = first; p < length; p += 1) {
+      const cell = row.insertCell();
+      cell.textContent = valueAt(p);
+      if (p > first && ((i === 1 && p % 8 === 0) || (i === 2 && p % 16 === 0))) cell.className = "wrap";
+    }
+  }
+  get("ring-map").replaceChildren(table);
+  get("ring-note").textContent = "P bank 3 / ring 8，D bank 5 / ring 16。沿列传输 " + (length - first) + " 行；高亮标记 ring 回绕。";
+}
+
+function updateMoe(kind) {
+  const [dtype, gmm, note] = moeModes[kind];
+  get("dispatch-value").textContent = dtype;
+  get("gmm-value").textContent = gmm;
+  get("moe-note").textContent = note;
+}
+
+function selectChoices(selector, attribute, onChange) {
+  const buttons = [...document.querySelectorAll(selector)];
+  for (const button of buttons) {
+    button.addEventListener("click", () => {
+      for (const other of buttons) other.setAttribute("aria-pressed", String(other === button));
+      onChange(button.dataset[attribute]);
+    });
+  }
+}
+selectChoices("[data-attn]", "attn", (kind) => { mode = kind; updateAttention(); });
+selectChoices("[data-moe]", "moe", updateMoe);
+get("query-pos").addEventListener("change", updateAttention);
+get("ring-length").addEventListener("change", updateRing);
+updateAttention();
+updateRing();
+updateMoe("normal");
+</script></body></html>
