@@ -164,6 +164,10 @@
   border-radius: 4px;
 }
 
+.pcp-lab .pcp-matrix th {
+  background: var(--pcp-night);
+}
+
 .pcp-lab .pcp-matrix .pcp-current-axis {
   background: var(--pcp-teal);
   color: #102232;
@@ -314,6 +318,14 @@
   margin-block-start: .65rem;
   text-align: start;
   font-style: normal;
+}
+
+article:has(.pcp-cover) .table-wrapper :is(th, td) {
+  white-space: normal;
+}
+
+article:has(.pcp-cover) .table-wrapper td {
+  overflow-wrap: anywhere;
 }
 
 @media (max-width: 600px) {
