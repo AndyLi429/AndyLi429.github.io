@@ -1,0 +1,442 @@
+---
+layout: false
+title: "从两段 Python 到一个快算子"
+date: 2026-12-06 15:51:00 +0800
+categories: [AI, 推理优化]
+tags: [triton, tilelang, gemm, ascend]
+permalink: /posts/triton-tilelang-gemm/
+description: "用同一个 GEMM 对照 Triton 和 TileLang，理解编译链、K 尾块、访存、分块、流水与算子调优。"
+excerpt: "用同一个 GEMM 和三张交互图理解 Triton、TileLang 及算子调优。"
+---
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="用同一个 GEMM 读懂 Triton 与 TileLang 的编译链、边界处理、访存、分块、自动调优与昇腾后端。">
+<title>从两段 Python 到一个快算子｜Triton 与 TileLang</title><link rel="canonical" href="https://andyli429.github.io/posts/triton-tilelang-gemm/">
+<style>
+:root{color-scheme:light;--page:#f8f8f1;--white:#fffffa;--ink:#1a2840;--muted:#47576a;--line:#cdd6df;--navy:#142845;--blue:#1b4c85;--light:#e7eef9;--green:#126557;--mint:#e5f3ec;--warn:#873f23;--sand:#fbecdc;--mono:"Cascadia Mono",Consolas,monospace;--ui:"Noto Sans CJK SC","Microsoft YaHei","PingFang SC",sans-serif;--display:Georgia,"Noto Serif CJK SC","Songti SC",SimSun,serif}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--ink);font:17px/1.8 var(--ui)}
+h1,h2,h3,p,figure{margin:0}
+h1,h2{font-family:var(--display);font-weight:700;letter-spacing:-.035em;line-height:1.18}
+h2{font-size:clamp(1.9rem,4.6vw,2.85rem)}
+h3{font-size:1.07rem;line-height:1.48}
+a{color:var(--blue);text-underline-offset:.21em}
+a:hover{text-decoration-thickness:2px}
+:focus-visible{outline:3px solid #a84b25;outline-offset:4px}
+code,.mono{font-family:var(--mono);font-size:.9em;overflow-wrap:anywhere}
+code{padding:.12em .27em;background:#eaf0f5;border-radius:3px}
+.wrap{width:min(1120px,100%);margin:auto;padding-inline:clamp(15px,4vw,40px)}
+.hero{color:#f8f5e7;background-color:var(--navy);background-image:linear-gradient(90deg,#142845 46%,#142845a8 86%),repeating-linear-gradient(90deg,transparent 0 33px,#80abcd31 33px 34px),repeating-linear-gradient(0deg,transparent 0 33px,#80abcd31 33px 34px);border-bottom:5px solid #97b3db}
+.hero .wrap{padding-top:50px;padding-bottom:43px}
+.kicker{color:#c4dcf4;font:700 .82rem/1.45 var(--mono);letter-spacing:.12em}
+h1{font-size:clamp(2.25rem,6.0vw,4.65rem);margin-top:12px;text-wrap:balance}
+h1 span{display:block;font-size:.53em;color:#c5dcf0;margin-top:9px;line-height:1.3}
+.lead{max-width:44em;margin-top:18px;color:#f0f4f8;font-size:clamp(1rem,2vw,1.16rem)}
+nav{border-bottom:1px solid var(--line);background:#eaf0f6}
+nav ul{list-style:none;margin:0;padding:7px 0;display:flex;flex-wrap:wrap;gap:4px 23px}
+nav a{min-height:36px;display:inline-flex;align-items:center;font-size:.85rem;font-weight:700;text-decoration:none}
+.overview{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,.94fr);gap:clamp(20px,4vw,52px);align-items:center;padding-block:32px;border-bottom:1px solid var(--line)}
+.overview p{margin-top:11px}
+.flow{width:100%;min-width:0;background:var(--white);border:1px solid var(--line);padding:9px 8px}
+.flow svg{display:block;width:100%;height:auto;margin:auto;max-height:480px}
+.am-node-shape{fill:#ecf1f8;stroke:#6f89a8;stroke-width:1.25}
+.am-node[data-key*="TileLang"] .am-node-shape,.am-node[data-key*="TIRX"] .am-node-shape{fill:var(--mint);stroke:#69988a}
+.am-node-text{font:700 14px var(--ui);fill:var(--ink)}
+.am-edge{fill:none;stroke:#6d849e;stroke-width:1.35}.am-arrow{fill:#6d849e}
+figcaption,.sources{color:var(--muted);font-size:.82rem;line-height:1.65}
+.flow figcaption{padding:6px 9px 0}
+article{max-width:900px;margin:auto;padding-bottom:48px}
+article section{margin-top:46px;scroll-margin-top:16px}
+article h2{border-bottom:1px solid var(--line);padding-bottom:10px}
+article h3{margin-top:21px}
+article p,article ol{margin-top:13px}
+article .sources{margin:13px 0 0}
+aside.formula{display:grid;gap:4px;margin-top:14px;background:var(--navy);color:#f0f7ff;border-left:5px solid #99b8dc;padding:11px 14px;font:.9rem/1.6 var(--mono)}
+pre{background:#142843;color:#edf5ff;line-height:1.52;margin:9px 0 12px;padding:12px;overflow:auto;font:.85rem/1.52 var(--mono);tab-size:4}
+pre code{padding:0;background:none;font:inherit;overflow-wrap:normal}
+.lab{margin:17px 0 14px;padding:14px clamp(10px,3vw,23px);border:1px solid var(--line);border-top:4px solid #38669b;background:var(--white)}
+.lab h3{margin:0}.lab figcaption{margin:5px 0 10px}
+fieldset{margin:0 0 9px;padding:0;min-width:0;border:0}
+legend{margin-bottom:3px;font-size:.81rem;color:var(--muted);font-weight:700}
+.controls,.choices{display:flex;flex-wrap:wrap;gap:5px}
+.controls{gap:4px 20px}
+.choices label{cursor:pointer;display:inline-flex;align-items:center;justify-content:center;min-height:40px;padding:4px 9px;border:1px solid #a2b1c7;background:#fdfef9;border-radius:3px;line-height:1.4;font-size:.87rem}
+.choices input{position:absolute;opacity:0;width:1px;height:1px}
+.choices label:has(input:checked){background:var(--blue);color:#fff;border-color:var(--blue)}
+.choices label:has(input:focus-visible){outline:3px solid #a84b25;outline-offset:1px}
+.cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:7px 0}
+.box{min-width:0;padding:6px 8px;border-left:3px solid #7196bd;background:var(--light)}
+.box small,.box strong{display:block;overflow-wrap:anywhere}
+.box small{font:.76rem/1.45 var(--ui);color:var(--muted)}
+.box strong{font:700 .96rem/1.55 var(--mono)}
+.box.good{background:var(--mint);border-color:#63a18e}
+.readout{margin-top:8px;padding:7px 9px;background:#eef1ec;font:.86rem/1.6 var(--mono);overflow-wrap:anywhere}
+.matrix-set{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px}
+.mini{min-width:0;background:#f3f5f7;border-top:2px solid #91aac7;padding:6px}
+.mini-name{display:block;font-size:.77rem;color:var(--muted);line-height:1.4;margin-bottom:4px}
+.mini-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px}
+.cell{display:grid;place-items:center;min-height:25px;font:700 .89rem/1.2 var(--mono);background:#e3eefa}
+.cell.mask{background:var(--sand);color:var(--warn)}
+.cell.invalid{background:#eaeded;color:#66767a}
+.order-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;max-width:450px;margin:10px 0}
+.order-grid div{border:1px solid #b6c5d5;background:#edf1f6;text-align:center;padding:4px;min-height:49px;line-height:1.15}
+.order-grid strong,.order-grid small{display:block;font-family:var(--mono)}
+.order-grid small{font-size:.7rem;color:var(--muted)}
+.order-grid .past{background:var(--mint);border-color:#7fae9f}
+.order-grid .on{background:var(--blue);border-color:var(--blue);color:white}
+.order-grid .on small{color:#f1f6ff}
+.table-wrap{overflow:auto;margin-top:13px}
+table{width:100%;border-collapse:collapse;font-size:.86rem;line-height:1.6}
+th,td{text-align:left;vertical-align:top;padding:7px 8px;border-bottom:1px solid var(--line)}
+thead th{background:#eaf0f5}
+details{border-bottom:1px solid var(--line);padding:7px 2px}
+summary{min-height:32px;cursor:pointer;color:var(--blue);font-weight:700}
+details p{margin:3px 0 0;padding-left:12px}
+footer{border-top:1px solid var(--line);margin-top:34px;padding-top:11px;color:var(--muted);font-size:.82rem}
+@media(max-width:740px){body{font-size:16px}.hero .wrap{padding-top:36px;padding-bottom:31px}.overview{grid-template-columns:1fr;gap:17px}.flow{width:min(100%,480px);margin:auto}.choices label{min-height:44px}article section{margin-top:34px}nav ul{gap:3px 15px}}
+@media(max-width:450px){.cards,.matrix-set{grid-template-columns:repeat(2,minmax(0,1fr))}.order-grid div{padding-inline:2px}.flow figcaption{padding-inline:3px}}
+@media print{.hero{background:white;color:var(--ink)}h1 span,.kicker,.lead{color:var(--ink)}nav{display:none}.lab,.flow{break-inside:avoid}}
+</style>
+</head>
+<body>
+<header class="hero"><div class="wrap">
+ <p class="kicker">TRITON · TILELANG · GEMM</p>
+ <h1>从两段 Python 到一个快算子<span>用同一个矩阵乘理解编译器与调优</span></h1>
+ <p class="lead">一个矩阵乘跑对之后，真正的工程问题才刚开始。数据在哪一层内存，谁负责搬，哪个线程块写哪片输出，都会改变速度。Triton 和 TileLang 都能把这些决定写进 Python 风格的 kernel，两者给开发者的控制方式有所不同。</p>
+</div></header>
+<nav aria-label="文章目录"><div class="wrap"><ul>
+ <li><a href="#compiler">两条编译链</a></li><li><a href="#tail">分块与尾部</a></li><li><a href="#code">两份代码</a></li><li><a href="#tune">调优与测量</a></li><li><a href="#ascend">移到昇腾</a></li><li><a href="#review">工程核对</a></li>
+</ul></div></nav>
+<main class="wrap">
+<section class="overview" id="compiler" aria-labelledby="compiler-title">
+ <div>
+  <h2 id="compiler-title">从代码到设备指令，谁在做决定</h2>
+  <p>这里把算子限定为 <code>C = A @ B</code>。输入是行主序连续的 FP16，矩阵乘以 FP32 累加，最后写 FP16 输出。两段示例以 NVIDIA CUDA 为共同目标，固定 Triton v3.6.0 与 TileLang v0.1.15 的源码作为参照。向昇腾迁移时，再单独核对后端。</p>
+  <p><strong>Triton</strong> 从一个 program 要处理的索引块出发。开发者描述指针偏移、mask 和块级计算，编译器为具体目标选择数据在线程、warp 和内存之间的分布。CUDA 后端从 TTIR 到带 GPU 布局信息的 TTGIR，再降低到 LLVM IR、PTX 和二进制。<strong>TileLang</strong> 让开发者直接描述 tile 在哪些缓冲区之间移动、在哪计算，以及循环如何流水。v0.1.15 将这些表示为 TVM 的 TIRX，进入目标相关的布局推导、流水和代码生成。</p>
+  <p>JIT 在首次遇到相应的特化配置时生成可执行 kernel，再用缓存复用编译产物。常量形状、tile 大小和后端参数可能改变产物。普通设备张量里的数值，例如 A 的一个元素从 1 改成 2，通常只改变运行输入。正确性来自两者共享的张量契约，性能来自选中的数据路径和调度。</p>
+  <p class="sources"><a href="https://github.com/triton-lang/triton/blob/v3.6.0/third_party/nvidia/backend/compiler.py">Triton CUDA 编译阶段</a> · <a href="https://github.com/tile-ai/tilelang/blob/v0.1.15/tilelang/engine/lower.py">TileLang TIRX lowering</a> · <a href="https://arxiv.org/abs/2504.17577v2">TileLang 论文</a></p>
+ </div>
+ <figure class="flow">
+  <svg viewBox="0 0 379 404" width="379" height="404" role="img" aria-label="相同 GEMM 契约可沿 Triton JIT 到 TTIR、TTGIR、LLVM IR 与 PTX，或沿 TileLang JIT 到 TIRX、布局与流水优化及设备代码。两条路径最终发射 GPU kernel。" xmlns="http://www.w3.org/2000/svg"><defs><marker id="am1-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="am-arrow" d="M0,0 L10,5 L0,10 z"/></marker></defs><g></g><g><g data-step="0"><path class="am-edge" d="M229.3,49 L255.7,60.5 Q282.1,72 282.1,83.5 L282.1,95" marker-end="url(#am1-arrow)"/></g><g data-step="0"><path class="am-edge" d="M149.1,49 L122.7,60.5 Q96.4,72 96.4,83.5 L96.4,95" marker-end="url(#am1-arrow)"/></g><g data-step="1"><path class="am-edge" d="M282.1,130 L282.1,141.5 Q282.1,153 282.1,164.5 L282.1,176" marker-end="url(#am1-arrow)"/></g><g data-step="2"><path class="am-edge" d="M96.4,130 L96.4,141.5 Q96.4,153 96.4,164.5 L96.4,176" marker-end="url(#am1-arrow)"/></g><g data-step="3"><path class="am-edge" d="M282.1,211 L282.1,222.5 Q282.1,234 282.1,245.5 L282.1,257" marker-end="url(#am1-arrow)"/></g><g data-step="4"><path class="am-edge" d="M96.4,211 L96.4,222.5 Q96.4,234 96.4,249.8 L96.4,265.5" marker-end="url(#am1-arrow)"/></g><g data-step="5"><path class="am-edge" d="M282.1,309 L282.1,320.5 Q282.1,332 255.7,343.5 L229.3,355" marker-end="url(#am1-arrow)"/></g><g data-step="6"><path class="am-edge" d="M96.4,300.5 L96.4,316.3 Q96.4,332 122.7,343.5 L149.1,355" marker-end="url(#am1-arrow)"/></g></g><g><g class="am-node am-node--round" data-key="相同 GEMM 契约" data-step="0"><rect class="am-node-shape" x="118.1" y="14" width="142.2" height="35" rx="17.5"/><text x="189.2" y="31.5" text-anchor="middle" dominant-baseline="central" class="am-node-text">相同 GEMM 契约</text></g><g class="am-node am-node--rect" data-key="Triton JIT" data-step="0"><rect class="am-node-shape" x="237.3" y="95" width="89.6" height="35" rx="3"/><text x="282.1" y="112.5" text-anchor="middle" dominant-baseline="central" class="am-node-text">Triton JIT</text></g><g class="am-node am-node--rect" data-key="TileLang JIT" data-step="0"><rect class="am-node-shape" x="41.9" y="95" width="108.9" height="35" rx="3"/><text x="96.4" y="112.5" text-anchor="middle" dominant-baseline="central" class="am-node-text">TileLang JIT</text></g><g class="am-node am-node--rect" data-key="TTIR → TTGIR" data-step="1"><rect class="am-node-shape" x="224.3" y="176" width="115.6" height="35" rx="3"/><text x="282.1" y="193.5" text-anchor="middle" dominant-baseline="central" class="am-node-text">TTIR → TTGIR</text></g><g class="am-node am-node--rect" data-key="TIRX → 布局与流水优化" data-step="2"><rect class="am-node-shape" x="14" y="176" width="164.8" height="35" rx="3"/><text x="96.4" y="193.5" text-anchor="middle" dominant-baseline="central" class="am-node-text">TIRX → 布局与流水优化</text></g><g class="am-node am-node--rect" data-key="LLVM IR → PTX → 二进制" data-step="3"><rect class="am-node-shape" x="199.4" y="257" width="165.3" height="52" rx="3"/><text x="282.1" y="274.5" text-anchor="middle" dominant-baseline="central" class="am-node-text">LLVM IR → PTX → 二进</text><text x="282.1" y="291.5" text-anchor="middle" dominant-baseline="central" class="am-node-text">制</text></g><g class="am-node am-node--rect" data-key="设备代码 → 二进制" data-step="4"><rect class="am-node-shape" x="29.3" y="265.5" width="134.1" height="35" rx="3"/><text x="96.4" y="283" text-anchor="middle" dominant-baseline="central" class="am-node-text">设备代码 → 二进制</text></g><g class="am-node am-node--rect" data-key="GPU 发射 kernel" data-step="5"><rect class="am-node-shape" x="125.2" y="355" width="128.1" height="35" rx="3"/><text x="189.2" y="372.5" text-anchor="middle" dominant-baseline="central" class="am-node-text">GPU 发射 kernel</text></g></g></svg>
+  <figcaption>图示以 CUDA 为例。两条链共享算法契约，各自决定如何表示和调度 tile。</figcaption>
+ </figure>
+</section>
+
+<article>
+<section id="tail" aria-labelledby="tail-title">
+ <h2 id="tail-title">先让一块输出算对</h2>
+ <p>A 为 <code>[M,K]</code>，B 为 <code>[K,N]</code>。把 C 分成 <code>BM × BN</code> 块，每个 program 或线程块拿到一片输出，沿 K 分次读入 <code>BM × BK</code> 的 A 和 <code>BK × BN</code> 的 B，在局部累加器累计，最后一次性写回。这种分法使输出只有一个写入者。默认实现用同一块负责整个 K 轴，避免跨块归约。</p>
+ <p>教学算例用 <code>M=3, N=4, K=5</code>，三维 tile 都是 2。关注 C 右下角的块，里面只有第 2 行有效。取该块的 C[2,2]，它用 A 的第 2 行 <code>[1,1,0,2,3]</code> 乘 B 的第 2 列 <code>[2,0,1,0,1]</code>，三次 K 循环的贡献依次是 <code>2、0、3</code>。最后一块 K 只剩索引 4 有效，A 的第二列和 B 的第二行都要补零。M 的尾块只允许写第 2 行。为了便于复算，下图下标从 0 开始，矩阵完整值可展开查看。</p>
+ <figure class="lab" aria-labelledby="tail-fig">
+  <h3 id="tail-fig">图 1 · 看 K 尾块怎样进入累加器</h3>
+  <figcaption>教学算例 · 黄色格子表示越界的输入补零，灰格表示输出禁止写回。累加器会在最后一轮才写回 C。</figcaption>
+  <div class="controls">
+   <fieldset><legend>输出块</legend><div class="choices">
+    <label><input type="radio" name="out-tile" value="0">左上 C[0:2,0:2]</label>
+    <label><input type="radio" name="out-tile" value="1" checked>右下 C[2:3,2:4]</label>
+   </div></fieldset>
+   <fieldset><legend>第几轮 K 切片</legend><div class="choices">
+    <label><input type="radio" name="k-step" value="0">K = 0,1</label>
+    <label><input type="radio" name="k-step" value="1">K = 2,3</label>
+    <label><input type="radio" name="k-step" value="2" checked>K = 4,5</label>
+   </div></fieldset>
+  </div>
+  <div id="tail-view" aria-live="polite" aria-atomic="true"></div>
+  <noscript><p>右下块有效行的最终输出为 [5, 7]。最后一轮 K 的索引 5 越界，需要补零。</p></noscript>
+ </figure>
+ <details><summary>展开教学输入与参考输出</summary><div class="table-wrap"><table>
+ <thead><tr><th scope="col">矩阵</th><th scope="col">按行读取</th></tr></thead>
+ <tbody><tr><td>A</td><td><code>[1,2,3,4,5] [2,0,1,0,2] [1,1,0,2,3]</code></td></tr><tr><td>B</td><td><code>[1,0,2,0] [0,1,0,2] [1,1,1,0] [0,1,0,1] [2,0,1,1]</code></td></tr><tr><td>C</td><td><code>[14,9,10,13] [7,1,7,2] [7,3,5,7]</code></td></tr></tbody>
+ </table></div></details>
+ <p>教学块宽 2 只用于手算。代码起点使用 <code>32 × 64 × 32</code>，让矩阵指令有适合的对齐块。K 方向补零保住点积结果，M/N 方向屏蔽尾块保住内存边界。尺寸变成任意正整数后，这两条契约仍有效。</p>
+</section>
+
+<section id="code" aria-labelledby="code-title">
+ <h2 id="code-title">把同一数据流写成两份 kernel</h2>
+ <h3>Triton · 指针和 mask 写在数据访问处</h3>
+ <p>下例仅面向同一 NVIDIA 设备上的连续二维 FP16 输入，尺寸为正。行主序使 A 的偏移是 <code>row × K + k</code>，B 是 <code>k × N + col</code>。形状保持为 <code>constexpr</code> 以便教学。需要支持转置视图时，要把独立 stride 写进寻址和测试，或者在上游明确转换布局。</p>
+ <pre tabindex="0" aria-label="Triton GEMM Python 代码"><code id="code-triton">import torch
+import triton
+import triton.language as tl
+
+
+@triton.jit
+def gemm_triton(A, B, C, M: tl.constexpr, N: tl.constexpr,
+                K: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr,
+                BK: tl.constexpr):
+    mi = tl.program_id(1) * BM + tl.arange(0, BM)
+    nj = tl.program_id(0) * BN + tl.arange(0, BN)
+    rk = tl.arange(0, BK)
+    acc = tl.full((BM, BN), 0.0, tl.float32)
+
+    for part in range(tl.cdiv(K, BK)):
+        kk = part * BK + rk
+        a_block = tl.load(A + mi[:, None] * K + kk[None, :],
+                          (mi[:, None] &lt; M) &amp; (kk[None, :] &lt; K), other=0)
+        b_block = tl.load(B + kk[:, None] * N + nj[None, :],
+                          (kk[:, None] &lt; K) &amp; (nj[None, :] &lt; N), other=0)
+        acc = tl.dot(a_block, b_block, acc)
+
+    keep = (mi[:, None] &lt; M) &amp; (nj[None, :] &lt; N)
+    tl.store(C + mi[:, None] * N + nj[None, :], acc.to(tl.float16), keep)
+
+
+def run_triton(a, b, bm=32, bn=64, bk=32):
+    m, k = a.shape
+    k_b, n = b.shape
+    assert k == k_b and min(m, n, k) &gt; 0
+    assert a.is_cuda and a.device == b.device
+    assert a.dtype == b.dtype == torch.float16
+    assert a.is_contiguous() and b.is_contiguous()
+
+    c = torch.empty((m, n), device=a.device, dtype=a.dtype)
+    grid = (triton.cdiv(n, bn), triton.cdiv(m, bm))
+    gemm_triton[grid](a, b, c, m, n, k, bm, bn, bk,
+                      num_warps=4, num_stages=2)
+    return c</code></pre>
+ <h3>TileLang · 描述 tile 的存放与复制</h3>
+ <p>同样的外部输入契约下，内部显式为 A/B 分配块内共享内存，为 C 分配分布式 FP32 fragment。<code>T.copy</code> 的索引给出区域起点，区域大小由另一侧 tile 形状推断。正常 copy lowering 根据边界谓词给越界源补零、屏蔽越界目标写入。优化版拷贝机制由目标、布局和对齐共同决定。<code>T.Pipelined</code> 给编译器循环流水的设置，具体重叠和缓冲用量要查看生成代码。</p>
+ <pre tabindex="0" aria-label="TileLang GEMM Python 代码"><code id="code-tilelang">import tilelang
+import tilelang.language as T
+
+
+@tilelang.jit(target=&quot;cuda&quot;)
+def gemm_tilelang(a, b, bm: int = 32, bn: int = 64,
+                 bk: int = 32, stage_count: int = 2):
+    M, N, K = T.const(&quot;M, N, K&quot;)
+    a: T.Tensor((M, K), T.float16)
+    b: T.Tensor((K, N), T.float16)
+    c = T.empty((M, N), T.float16)
+
+    with T.Kernel(T.ceildiv(N, bn), T.ceildiv(M, bm),
+                  threads=128) as (tile_n, tile_m):
+        a_tile = T.alloc_shared((bm, bk), T.float16)
+        b_tile = T.alloc_shared((bk, bn), T.float16)
+        result = T.alloc_fragment((bm, bn), T.float32)
+
+        T.clear(result)
+        for part in T.Pipelined(T.ceildiv(K, bk), num_stages=stage_count):
+            T.copy(a[tile_m * bm, part * bk], a_tile)
+            T.copy(b[part * bk, tile_n * bn], b_tile)
+            T.gemm(a_tile, b_tile, result)
+        T.copy(result, c[tile_m * bm, tile_n * bn])
+
+    return c</code></pre>
+ <p>两段代码的一组 CUDA 起点都是 128 线程量级。Triton 用 <code>num_warps=4</code> 给编译器选择布局，TileLang 用 <code>threads=128</code> 描述线程块，然后把 tile 映射到线程。哪怕线程数和 <code>stages=2</code> 一样，也要分别读编译结果。对于 Triton，可以看编译对象的 <code>asm["ttgir"]</code> 中张量采用怎样的 blocked 或 MMA 布局，查 <code>convert_layout</code> 是否需要线程交换或经共享内存，再去 <code>asm["ptx"]</code> 验证。TileLang 可以用 <code>get_kernel_source()</code> 对照共享区分配、barrier 和矩阵原语。遇到编译期已知的整齐维度，编译器还可能消掉尾部谓词；换成接近边界的尺寸，可检查哪些 mask 仍保留。</p>
+ <p class="sources"><a href="https://github.com/triton-lang/triton/blob/v3.6.0/python/tutorials/03-matrix-multiplication.py">Triton GEMM 教程源码</a> · <a href="https://github.com/tile-ai/tilelang/blob/v0.1.15/examples/gemm/example_gemm.py">TileLang GEMM 示例</a> · <a href="https://github.com/tile-ai/tilelang/blob/v0.1.15/src/op/copy.cc">TileLang copy 的边界谓词</a></p>
+</section>
+
+<section id="tune" aria-labelledby="tune-title">
+ <h2 id="tune-title">从慢的证据出发，逐步改调度</h2>
+ <h3>先量合并访存，再考虑 L2 复用</h3>
+ <p>先保证相邻 lane 尽量读取相邻的地址。A 行内沿 K 连续，B 行内沿 N 连续，连续访问所在的维度要与实际线程布局相配。一个 program 内的布局修好后，可以调整不同 program 访问输出块的次序。下图在同一个 4×4 输出块网格展示两种映射。行优先会让相邻 program 先固定 M，沿 N 换块；M 分组将几行聚在一起，优先访问相同 N 的块，提高重用同一 B tile 的机会。这里画的是 program ID 到 tile 的映射，GPU 实际执行时序由硬件调度决定，L2 命中率还需用 profiler 量。把分组移到代码中时，还要用剩余 M tile 数裁剪最后一组，使每个有效输出块仍恰好被映射一次。</p>
+ <figure class="lab" aria-labelledby="order-fig">
+  <h3 id="order-fig">图 2 · 同一批输出块，换个访问次序</h3>
+  <figcaption>教学算例 · 格内显示 program ID 和输出块坐标。观察相邻编号共享的是 A tile 还是 B tile。</figcaption>
+  <div class="controls">
+   <fieldset><legend>输出块映射</legend><div class="choices">
+    <label><input type="radio" name="order" value="row" checked>行优先</label><label><input type="radio" name="order" value="group">M 分组 · 2 行</label>
+   </div></fieldset>
+   <fieldset><legend>查看 program ID</legend><div class="choices">
+    <label><input type="radio" name="pid" value="0">0</label><label><input type="radio" name="pid" value="1" checked>1</label><label><input type="radio" name="pid" value="2">2</label><label><input type="radio" name="pid" value="7">7</label><label><input type="radio" name="pid" value="8">8</label><label><input type="radio" name="pid" value="15">15</label>
+   </div></fieldset>
+  </div>
+  <div id="order-view" aria-live="polite" aria-atomic="true"></div>
+  <noscript><p>行优先的 ID 0、1 分别处理 (0,0)、(0,1)，共享 A；M 分组中分别为 (0,0)、(1,0)，共享 B。</p></noscript>
+ </figure>
+ <h3>再平衡 tile、核数与流水</h3>
+ <p>把教学输入换成一组较接近推理的形状。<code>N=256, K=130</code>，切换一行 Decode 和 129 行的小批 Prefill。更大的 BM/BN 让每块的 A/B 被更多输出复用，也会增加 accumulator 和共享内存，减少可同时驻留的块。更大的 BK 会减少循环轮数，但可能让 K 尾块更浪费，或让 staging 缓冲变大。多个流水 stage 尝试让后续加载与当前计算重叠，并消耗更多片上空间。一个具体的估算口径如下。</p>
+ <aside class="formula" aria-label="分块与资源估算公式">
+  <span>输出块数 = ceil(M / BM) × ceil(N / BN)</span>
+  <span>K 轮数 = ceil(K / BK)</span>
+  <span>单份 FP16 A/B tile = 2 × (BM × BK + BK × BN) B</span>
+  <span>片上 staging 估算 ≈ stages × 单份 A/B tile 字节</span>
+  <span>FP32 accumulator 逻辑大小 = 4 × BM × BN B</span>
+ </aside>
+ <figure class="lab" aria-labelledby="resources-fig">
+  <h3 id="resources-fig">图 3 · 换 tile 看并行度、尾部和空间预算</h3>
+  <figcaption>教学模型 · 名义槽位按完整 tile 记账。硬件真实内存分配、指令数和运行时间需要用编译器与 profiler 验证。</figcaption>
+  <div class="controls">
+   <fieldset><legend>输入形状</legend><div class="choices">
+    <label><input type="radio" name="shape" value="129" checked>Prefill M=129</label><label><input type="radio" name="shape" value="1">Decode M=1</label>
+   </div></fieldset>
+   <fieldset><legend>BM × BN × BK</legend><div class="choices">
+    <label><input type="radio" name="config" value="0" checked>32×64×32</label><label><input type="radio" name="config" value="1">64×64×32</label>
+    <label><input type="radio" name="config" value="2">64×128×32</label><label><input type="radio" name="config" value="3">64×64×64</label>
+   </div></fieldset>
+   <fieldset><legend>流水深度</legend><div class="choices">
+    <label><input type="radio" name="stages" value="1">1</label><label><input type="radio" name="stages" value="2" checked>2</label><label><input type="radio" name="stages" value="3">3</label>
+   </div></fieldset>
+  </div>
+  <div id="resource-view" aria-live="polite" aria-atomic="true"></div>
+  <noscript><p>Prefill M=129，BM×BN×BK=32×64×32 时，输出有 20 块，K 循环 5 轮。</p></noscript>
+ </figure>
+ <p>例如 <code>BM=32, BN=64, BK=32</code> 时，Prefill 有 <code>5×4=20</code> 个输出块，Decode 只有 4 个。K 都要循环 5 轮，最后一轮只有 2 个有效元素。把 BM 加倍，Prefill 输出块降至 12，累加器从逻辑 8 KiB 增至 16 KiB，单份 A/B 从 6 KiB 增至 8 KiB。这个变化能解释为什么大块可能在大批量有收益，而在小批 Decode 更难铺满设备。若只有 K 够长，可以考虑 split-K。拆分后多个块写同一逻辑输出，必须有额外归约或原子累加，并重新评估精度、workspace 与收益。</p>
+ <h3>用编译器输出和计时验证假设</h3>
+ <div class="table-wrap"><table>
+  <thead><tr><th scope="col">现象</th><th scope="col">优先实验</th><th scope="col">验收证据</th></tr></thead>
+  <tbody>
+   <tr><td>有效带宽低，指令多</td><td>检查 stride、lane 与连续维的关系。比较合并访存，再考虑 M 分组或 layout/swizzle。</td><td>同一数据量下的 DRAM/L2 流量、命中率和内存事务。TileLang 的 tile 顺序与共享内存 swizzle 是不同层次。</td></tr>
+   <tr><td>算力低，驻留块少</td><td>并行块太少先换 BM/BN 或融合批。若资源受限，减小 tile 或 stages。确认 K 对齐与矩阵指令 lowering。</td><td>编译后的寄存器数、shared memory、spill 与实际活跃块。Triton 检查 TTGIR/PTX，TileLang 检查生成的 CUDA 和最终指令。</td></tr>
+   <tr><td>加载与计算互等</td><td>先固定 tile，单独扫 stages。对比流水首尾与稳态，观察半空尾块是否值得独立优化。</td><td>同一 shape 的稳定耗时及资源占用变化，GPU 时间与端到端调用时间分开。</td></tr>
+   <tr><td>算完 C 又立刻读回</td><td>考虑在累加器 epilogue 中融合 bias、激活或 cast，写最终输出。</td><td>单独测带 epilogue 的同语义基线，确认少了一轮全局读写且没有因寄存器压力抵消收益。</td></tr>
+  </tbody>
+ </table></div>
+ <p>Triton 可以用 <code>triton.Config</code> 给出 tile、<code>num_warps</code> 和 <code>num_stages</code> 候选，用 <code>@triton.autotune</code> 按 key 选择。这里输入契约固定时可按 <code>M/N/K</code> 分组；如果支持多种布局，key 或外层分桶也要反映 strides、dtype 和关键模式。不同设备、后端和版本的结果分别保存。TileLang 的 GEMM 示例则会枚举 tile、线程数、stage 和 rasterization，也提供基于目标的候选推荐。初次调优可能重复执行写入型 kernel，有原子累加或状态修改时，必须为每个候选恢复等价的初始状态。</p>
+ <p>一个可复跑的对比应先记录设备、编译器、精度、shape 分布、CUDA Graph 与缓存条件，预热并排除初次 JIT。纯 kernel 比较应在双方都预分配输出的同一口径下做，若保留示例中的自动分配，就明确采用同样的调用层口径。用设备事件测稳态延迟，记录中位数与尾部；用服务侧指标补齐提交流程。若用 Python 墙钟测设备完成的总耗时，要把同步边界放在计时口径里。基线包括库 GEMM 或同语义的 fused 库路径。吞吐可报告 <code>2×M×N×K / 时间</code>，同时保留延迟和输入尺寸，避免把调参噪声当成收益。</p>
+ <details><summary>从三组 Triton 候选开始调</summary><p>每组只改变 tile 或 stage。grid 按候选重新计算。调用者按前面相同的输入契约准备 out，kernel 每次完整写入有效 C，无需清零。</p><pre tabindex="0" aria-label="Triton 候选配置与调优代码"><code id="code-autotune">tuned_gemm = triton.autotune(
+    configs=[
+        triton.Config({&quot;BM&quot;: 32, &quot;BN&quot;: 64, &quot;BK&quot;: 32}, num_warps=4, num_stages=2),
+        triton.Config({&quot;BM&quot;: 64, &quot;BN&quot;: 64, &quot;BK&quot;: 32}, num_warps=4, num_stages=2),
+        triton.Config({&quot;BM&quot;: 64, &quot;BN&quot;: 64, &quot;BK&quot;: 32}, num_warps=4, num_stages=3),
+    ],
+    key=[&quot;M&quot;, &quot;N&quot;, &quot;K&quot;],
+)(gemm_triton)
+
+
+def launch_tuned(a, b, out):
+    m, k = a.shape
+    n = b.shape[1]
+    grid = lambda meta: (triton.cdiv(n, meta[&quot;BN&quot;]), triton.cdiv(m, meta[&quot;BM&quot;]))
+    tuned_gemm[grid](a, b, out, m, n, k)</code></pre><p>用 TileLang 对照同样的候选时，依次传入 bm、bn、bk 与 stage_count，固定线程数，先编译并通过参考校验，再按同样的口径计时。</p></details>
+ <details><summary>参考校验与调用侧计时的最小脚本</summary><p>接在前面两段代码之后运行。三组尺寸覆盖三个轴的尾块和单行 Decode，两个 wrapper 都在计时函数内分配输出。</p><pre tabindex="0" aria-label="校验和计时 Python 代码"><code id="code-bench">from triton.testing import do_bench
+
+for m, n, k in [(3, 4, 5), (129, 251, 130), (1, 256, 130)]:
+    a = torch.randn((m, k), device=&quot;cuda&quot;, dtype=torch.float16)
+    b = torch.randn((k, n), device=&quot;cuda&quot;, dtype=torch.float16)
+    expected = (a.double() @ b.double()).half()
+    for name, run in ((&quot;Triton&quot;, run_triton), (&quot;TileLang&quot;, gemm_tilelang)):
+        torch.testing.assert_close(run(a, b), expected, rtol=1e-2, atol=1e-2)
+        p50, p90 = do_bench(lambda: run(a, b), quantiles=[0.5, 0.9])
+        print(name, (m, n, k), p50, p90)</code></pre></details>
+ <p class="sources"><a href="https://triton-lang.org/main/python-api/generated/triton.autotune.html">Triton autotune</a> · <a href="https://triton-lang.org/main/python-api/generated/triton.testing.do_bench.html">Triton 计时工具</a> · <a href="https://github.com/tile-ai/tilelang/blob/v0.1.15/examples/gemm/example_gemm_autotune.py">TileLang GEMM 调优示例</a> · <a href="https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html">Nsight Compute 指标指南</a></p>
+</section>
+
+<section id="ascend" aria-labelledby="ascend-title">
+ <h2 id="ascend-title">迁移到昇腾，重新画资源与映射</h2>
+ <p>Triton‑Ascend v3.6.0.post2 的常规路径从 TTIR 经适配层进入 Linalg/BiSheng 编译，A2/A3 与 950 的最终编译分支有区别。源码还有纯 SIMT 的路径。用同一套 tile 与正确性参考有助于迁移，新后端仍要按 AIC/AIV 分工、UB/L1 容量、可用对齐和复制算子重新选参数。比如 sgl-kernel-npu 的 <code>rmsnorm_split</code> 从设备属性取向量核数来构造 grid。这样的运行策略来自实际算子的核分工，不能由 CUDA 的 warp 数推导。</p>
+ <p>TileLang v0.1.15 主仓库已经有面向昇腾 950 的后端，文档示例使用 <code>tilelang.ascend.language</code> 和 <code>target="ascend"</code>。它把 GEMM 操作数放到 L1，Cube 结果留在 L0C，再用 <code>T.dual_copy</code> 把结果交给 UB，在 Vector 侧做 ReLU。该示例的 B 存成 <code>[N,K]</code> 并指定转置，尺寸还要求整除 tile。它展示的是后端专用的融合路径。移植本文的 <code>[K,N]</code> 和任意正数尺寸时，仍要设计并验证 layout、尾块、同步与图回放。独立的 TileLang‑Ascend 项目有自己的接口与构建文档，核对目标库的对应版本再选。</p>
+ <p class="sources"><a href="https://github.com/triton-lang/triton-ascend/blob/v3.6.0.post2/third_party/ascend/backend/compiler.py">Triton‑Ascend 编译分支</a> · <a href="https://github.com/tile-ai/tilelang/blob/v0.1.15/tilelang/ascend/README.md">TileLang Ascend 950 后端与 GEMM+ReLU</a> · <a href="https://github.com/sgl-project/sgl-kernel-npu/blob/2026.12.0.post1/python/sgl_kernel_npu/sgl_kernel_npu/implementation/triton/norm/rmsnorm_split.py">NPU Triton 算子案例</a></p>
+</section>
+
+<section id="review" aria-labelledby="review-title">
+ <h2 id="review-title">一套能复用的算子验收</h2>
+ <p>先写 shape、stride、dtype、累加精度、读写归属和越界契约，再写参考实现。用单块、跨块、M/N/K 三类尾部、极小 batch，以及真实 shape 分桶做对照。矩阵乘的参考可以先用 FP32 或 FP64 累加，再按输出 dtype 转换。容差随规模和累加顺序校准，同时留意非有限值及是否越界读写。</p>
+ <p>正确后按瓶颈只改一项。处理规则连续的数据优先保证合并访问和布局，处理小批先看任务数，处理通信或交接先算读写字节。以后换设备或换 DSL，仍可沿着同样的张量契约、资源预算、正确性对照和计时口径重做优化。</p>
+ <details><summary>两种编译器分别把什么交给开发者</summary><p>Triton 让开发者直接表达 program 的索引块、寻址及 mask。TileLang 把 tile 缓冲、拷贝和线程块调度放在程序中，允许用 layout 等提示进一步控制。两者都要给目标后端合适的形状与资源预算。</p></details>
+ <details><summary>为什么更大的 tile 或更深的流水可能更慢</summary><p>每块复用提高的同时，输出块数可能减少，shared memory 或寄存器占用可能提高，尾块也可能更大。应同时核对可驻留块数、实际有效工作和测量时间。</p></details>
+ <details><summary>如何把一个健康的 CUDA kernel 迁到昇腾</summary><p>保留算法、精度和边界用例。重做 tile 与 AIC/AIV 分工，把 CUDA shared memory、warp 和异步拷贝分别映射到目标后端具备的资源。以生成物、设备正确性和 profiler 作为验收。</p></details>
+</section>
+<footer>代码按标注的源版本与 API 核对。教学矩阵、分块和资源数字为 CPU 可复算示例，实际加速器性能由部署环境与测量决定。</footer>
+</article>
+</main>
+<script>
+"use strict";
+
+const matrixA = [[1,2,3,4,5],[2,0,1,0,2],[1,1,0,2,3]];
+const matrixB = [[1,0,2,0],[0,1,0,2],[1,1,1,0],[0,1,0,1],[2,0,1,1]];
+const configs = [[32,64,32],[64,64,32],[64,128,32],[64,64,64]];
+const selected = name => document.querySelector('input[name="' + name + '"]:checked').value;
+const target = id => document.getElementById(id);
+const format = new Intl.NumberFormat("en-US");
+const box = (label, value, accent = "") => '<div class="box ' + accent +
+  '"><small>' + label + '</small><strong>' + value + '</strong></div>';
+
+function matrix(name, rows, kind) {
+  const cells = rows.flat().map(value => {
+    const missing = value === null;
+    const style = missing ? (kind === "input" ? " mask" : " invalid") : "";
+    const content = missing ? (kind === "input" ? "0" : "—") : value;
+    return '<span class="cell' + style + '">' + content + '</span>';
+  }).join("");
+  return '<div class="mini"><strong class="mini-name">' + name + '</strong><div class="mini-grid">' + cells + '</div></div>';
+}
+
+function updateTail() {
+  const step = Number(selected("k-step"));
+  const offset = Number(selected("out-tile")) * 2;
+  const mi = [offset, offset + 1];
+  const nj = [offset, offset + 1];
+  const ki = [step * 2, step * 2 + 1];
+  const oneTile = (i, j, ks) => ks.reduce((sum, k) =>
+    sum + (matrixA[i]?.[k] ?? 0) * (matrixB[k]?.[j] ?? 0), 0);
+  const makeOutput = ks =>
+    mi.map(i => nj.map(j => (i >= matrixA.length ? null : oneTile(i, j, ks))));
+  const aBlock = mi.map(i => ki.map(k => matrixA[i]?.[k] ?? null));
+  const bBlock = ki.map(k => nj.map(j => matrixB[k]?.[j] ?? null));
+  const delta = makeOutput(ki);
+  const partial = makeOutput(Array.from({length: Math.min(5, ki[1] + 1)}, (_, k) => k));
+  target("tail-view").innerHTML = '<div class="matrix-set">' +
+    matrix("A · 本轮读", aBlock, "input") + matrix("B · 本轮读", bBlock, "input") +
+    matrix("本轮 A × B", delta, "output") + matrix("FP32 累加器", partial, "output") + '</div>' +
+    '<div class="readout">C[' + offset + ',' + offset + '] 本轮增加 ' + delta[0][0] +
+    ' · 当前累计 ' + partial[0][0] + (step === 2 ? ' · 写回有效输出' : ' · 暂存到下一轮') + '</div>';
+}
+
+function orderTile(id, mode) {
+  if (mode === "row") return [Math.floor(id / 4), id % 4];
+  const groupSpan = 2 * 4;
+  const base = Math.floor(id / groupSpan) * 2;
+  const inner = id % groupSpan;
+  return [base + (inner % 2), Math.floor(inner / 2)];
+}
+
+function updateOrder() {
+  const mode = selected("order");
+  const cursor = Number(selected("pid"));
+  const sequence = Array.from({length: 16}, (_, id) => orderTile(id, mode));
+  const active = sequence[cursor];
+  const previous = sequence[cursor - 1];
+  const grid = Array.from({length: 16}, (_, index) => {
+    const row = Math.floor(index / 4);
+    const col = index % 4;
+    const pid = sequence.findIndex(([m,n]) => m === row && n === col);
+    const state = pid === cursor ? "on" : pid < cursor ? "past" : "";
+    return '<div class="' + state + '"><strong>' + pid + '</strong><small>(' + row + ',' + col + ')</small></div>';
+  }).join("");
+  const reuse = !previous ? "这是第一个 program" : previous[0] === active[0] ?
+    "与前一个编号共享 A tile" : previous[1] === active[1] ? "与前一个编号共享 B tile" :
+    "与前一个编号切换了 A 和 B tile";
+  target("order-view").innerHTML = '<div class="order-grid">' + grid + '</div>' +
+    '<div class="readout">ID ' + cursor + ' → C tile (' + active.join(",") + ') · ' + reuse + '</div>';
+}
+
+function updateResources() {
+  const [bm,bn,bk] = configs[Number(selected("config"))];
+  const m = Number(selected("shape"));
+  const n = 256, k = 130;
+  const stages = Number(selected("stages"));
+  const tm = Math.ceil(m / bm);
+  const tn = Math.ceil(n / bn);
+  const tk = Math.ceil(k / bk);
+  const useful = 2 * m * n * k;
+  const nominal = 2 * tm * tn * tk * bm * bn * bk;
+  const single = 2 * (bm * bk + bk * bn);
+  const acc = 4 * bm * bn;
+  const kib = value => format.format(value / 1024) + " KiB";
+  target("resource-view").innerHTML = '<div class="cards">' +
+    box("输出块数", tm + " × " + tn + " = " + tm * tn, "good") +
+    box("K 轮数 / 末轮有效", tk + " / " + (k - (tk - 1) * bk)) +
+    box("有效 / 名义 tile 槽", (100 * useful / nominal).toFixed(1) + "%") +
+    box("A/B 单份", kib(single)) + box("staging 估算", kib(stages * single)) +
+    box("FP32 accumulator 逻辑", kib(acc)) + '</div>' +
+    '<div class="readout">有用 FLOPs ' + format.format(useful) +
+    ' · 完整 tile 口径 FLOPs ' + format.format(nominal) + '</div>';
+}
+
+for (const [name, update] of [["out-tile",updateTail],["k-step",updateTail],
+  ["order",updateOrder],["pid",updateOrder],["shape",updateResources],
+  ["config",updateResources],["stages",updateResources]]) {
+  for (const input of document.querySelectorAll('input[name="' + name + '"]')) {
+    input.addEventListener("change", update);
+  }
+}
+updateTail();
+updateOrder();
+updateResources();
+</script>
+</body>
+</html>
