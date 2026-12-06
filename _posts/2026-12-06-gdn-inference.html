@@ -1,0 +1,395 @@
+---
+layout: false
+title: "GDN 怎么记住过去"
+date: 2026-12-06
+categories: [AI, 推理优化]
+tags: [sglang, gdn, qwen3.5, radix-cache, ascend]
+permalink: /posts/gdn-inference/
+description: "用一个变长批次和三张交互图理解 Qwen 混合注意力、Gated DeltaNet 递推、RadixCache 与 Mamba 快照命中，以及 Ascend 上的 Prefill 调优和投机验证。"
+excerpt: "从 GDN 递推到 RadixCache 前缀复用，用三张交互图理解混合注意力的性能与精度问题。"
+---
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="用一个变长批次讲清 Gated DeltaNet 的递推状态、混合注意力、Ascend prefill 优化与投机验证的精度边界。">
+<title>GDN 工程笔记｜从递推状态到推理排障</title>
+<link rel="canonical" href="https://andyli429.github.io/posts/gdn-inference/">
+<style>
+:root{color-scheme:light;--paper:#faf9f4;--ink:#172b33;--sub:#435a64;--rule:#cbd5d2;--deep:#102e37;--teal:#00685d;--wash:#e5f2eb;--blue:#1d526d;--ice:#e7eef4;--amber:#8c3e14;--sand:#f9ecdf;--white:#fffefb;--mono:"Cascadia Mono",Consolas,monospace;--text:"Noto Sans CJK SC","Microsoft YaHei","PingFang SC",sans-serif;--display:Georgia,"Noto Serif CJK SC","Songti SC",SimSun,serif}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.85 var(--text)}
+a{color:var(--teal);text-underline-offset:.25em}
+a:hover{text-decoration-thickness:2px}
+:focus-visible{outline:3px solid #bf6419;outline-offset:4px}
+code,.mono{font-family:var(--mono);font-size:.91em;overflow-wrap:anywhere}
+code{background:#edf1ec;padding:.13em .29em;border-radius:.2em}
+h1,h2,h3,p,figure{margin:0}
+h1,h2{font-family:var(--display);font-weight:700;line-height:1.2;letter-spacing:-.035em}
+h3{font-size:1.08rem;line-height:1.5}
+header{background:var(--deep);color:#f3f7f0;background-image:linear-gradient(90deg,#102e37 51%,#102e37aa),repeating-linear-gradient(0deg,transparent 0 34px,#b9ffe91a 34px 35px),repeating-linear-gradient(90deg,transparent 0 34px,#b9ffe91a 34px 35px);border-bottom:5px solid #68b5a0}
+.mast{max-width:1130px;margin:auto;padding:52px 34px 46px;position:relative}
+.kicker{color:#b4e2d2;font:600 .82rem/1.5 var(--mono);letter-spacing:.13em;margin-bottom:15px}
+h1{font-size:clamp(2.4rem,6.4vw,5.2rem)}
+h1 span{display:block;color:#c4efd9;font-size:.55em;letter-spacing:-.04em;margin-top:.28em}
+.home-link{display:inline-block;margin-top:17px;color:#c4efd9;font-size:.89rem;font-weight:700;text-underline-offset:.3em}
+.lead{max-width:42em;margin-top:23px;color:#ebf3ef;font-size:clamp(1rem,2vw,1.21rem);line-height:1.75}
+.nav{background:#eef3ed;border-bottom:1px solid var(--rule)}
+.nav ul{max-width:1130px;margin:0 auto;padding:10px 34px;display:flex;gap:7px 25px;flex-wrap:wrap;list-style:none;font-size:.84rem}
+.nav a{display:inline-block;padding:5px 0;text-decoration:none;font-weight:700}
+.shell{max-width:1130px;margin:auto;padding:35px 34px 70px}
+.overview{display:grid;grid-template-columns:minmax(0,1fr) minmax(320px,.95fr);gap:clamp(22px,5vw,76px);align-items:center;border-bottom:1px solid var(--rule);padding-bottom:30px}
+.overview h2{font-size:clamp(1.85rem,4.4vw,3.05rem);margin-bottom:16px}
+.overview p+p{margin-top:13px}
+.layer-pattern{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;margin:19px 0 12px}
+.layer-pattern span{text-align:center;padding:8px 1px;background:var(--wash);color:var(--teal);font-size:.78rem;font-weight:700;border-top:3px solid #2d8e78}
+.layer-pattern span:last-child{background:var(--ice);color:var(--blue);border-color:#527f9a}
+.figure-flow{min-width:0;padding:6px 8px 10px;background:var(--white);border:1px solid var(--rule)}
+.figure-flow svg{display:block;width:min(100%,425px);height:auto;margin:0 auto}
+.am-node-shape{fill:#edf4ed;stroke:#639487;stroke-width:1.2}
+.am-node[data-key="GDN 层"] .am-node-shape,.am-node[data-key="卷积窗口与递推状态"] .am-node-shape{fill:#d8efe4;stroke:#398473}
+.am-node[data-key="全注意力层"] .am-node-shape,.am-node[data-key="逐 token KV"] .am-node-shape{fill:#e4edf5;stroke:#59819c}
+.am-node-text{font:600 14px var(--text);fill:var(--ink)}
+.am-arrow{fill:#578175}.am-edge{stroke:#578175;fill:none;stroke-width:1.45}.am-edge--dashed{stroke-dasharray:4 4}
+figcaption{padding:8px 12px 3px;font-size:.82rem;line-height:1.65;color:var(--sub)}
+.source{font-size:.82rem;line-height:1.65;color:var(--sub)}
+article{max-width:850px;margin:auto}
+section{scroll-margin-top:26px}
+article section{margin-top:58px}
+article h2{font-size:clamp(1.85rem,4.8vw,2.8rem);padding-bottom:12px;border-bottom:1px solid var(--rule)}
+article p,article ul,article ol{margin:14px 0 0}
+article h3{margin-top:26px}
+article li+li{margin-top:8px}
+.equations{display:grid;gap:2px;margin-top:17px;padding:15px 18px;background:var(--deep);color:#e3f9ee;border-left:5px solid #69bca5;line-height:1.6}
+.equations span{overflow-wrap:anywhere}
+.lab{margin:23px 0 18px;background:var(--white);border:1px solid var(--rule);border-top:4px solid #237b6b;padding:15px clamp(12px,3vw,24px) 14px}
+.lab h3{margin:0}
+.lab figcaption{padding:0;margin:6px 0 12px}
+fieldset{margin:0 0 11px;padding:0;min-width:0;border:0}
+legend{padding:0;margin-bottom:4px;font-size:.82rem;font-weight:700;color:var(--sub)}
+.choices{display:flex;flex-wrap:wrap;gap:6px}
+.choices label{cursor:pointer;display:inline-flex;align-items:center;justify-content:center;min-height:40px;border:1px solid #a9bbb7;padding:4px 10px;border-radius:3px;font-size:.89rem;line-height:1.4;background:#fbfcf8}
+.choices input{position:absolute;opacity:0;width:1px;height:1px}
+.choices label:has(input:checked){background:var(--teal);border-color:var(--teal);color:#fff}
+.choices label:has(input:focus-visible){outline:3px solid #bf6419;outline-offset:2px}
+.choices label:hover{box-shadow:inset 0 0 0 1px currentColor}
+.controls-pair{display:flex;flex-wrap:wrap;gap:0 28px}
+.state-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:12px}
+.tile{background:#eef3ed;border-left:3px solid #6b9989;padding:8px 9px;min-width:0}
+.tile span,.tile strong{display:block;line-height:1.45}
+.tile span{font-size:.76rem;color:var(--sub)}
+.tile strong{font:600 .97rem/1.45 var(--mono);overflow-wrap:anywhere}
+.tile.result{background:var(--wash);border-color:#218a70}
+.computed{display:block;background:#f0f4f1;padding:8px 10px;margin-top:10px;font:.89rem/1.6 var(--mono);overflow-wrap:anywhere}
+.chunk-row,.slot-row{display:grid;grid-template-columns:4.2rem minmax(0,1fr);gap:8px;align-items:center;margin-top:8px}
+.row-label{font-size:.8rem;font-weight:700;line-height:1.3}
+.strip{display:flex;gap:5px;flex-wrap:wrap;min-width:0}
+.chunk{display:flex;gap:3px;border:1px solid #568c7d;border-radius:3px;padding:4px;background:#f1f7f2}
+.chunk.second{border-color:#6285a1;background:#f0f4f9}
+.token,.slot{display:flex;flex-direction:column;justify-content:center;align-items:center;padding:3px 8px;min-height:37px;min-width:39px;background:var(--wash);color:var(--teal);font:600 .85rem/1.25 var(--mono);border-radius:2px}
+.second .token{background:var(--ice);color:var(--blue)}
+.slot{min-width:46px;padding:5px 6px;background:var(--ice);color:var(--blue)}
+.slot small{font: inherit;font-size:.72rem}
+.slot.committed{background:var(--wash);color:var(--teal);box-shadow:inset 0 -3px #218a70}
+.slot.alias{background:var(--sand);color:var(--amber);box-shadow:inset 0 -3px #be642e}
+small.note{display:block;color:var(--sub);font-size:.8rem;line-height:1.55;margin-top:6px}
+.table-wrap{overflow:auto;margin-top:14px}
+table{width:100%;border-collapse:collapse;font-size:.87rem;line-height:1.55}
+th,td{padding:8px 9px;border-bottom:1px solid var(--rule);text-align:left;vertical-align:top}
+thead th{background:#eaf0e9;color:var(--ink)}
+.readout{margin:0 0 16px;color:var(--sub);font-size:.88rem}
+details{border-bottom:1px solid var(--rule);padding:10px 0}
+summary{cursor:pointer;font-weight:700;color:var(--teal);min-height:30px}
+details p{padding-left:13px}
+footer{border-top:1px solid var(--rule);margin-top:54px;padding-top:13px;color:var(--sub);font-size:.84rem}
+@media(max-width:760px){.mast,.shell,.nav ul{padding-left:20px;padding-right:20px}.mast{padding-top:35px;padding-bottom:33px}.shell{padding-top:27px}.overview{grid-template-columns:1fr;gap:18px}.figure-flow{width:min(100%,460px);margin:auto}article section{margin-top:43px}}
+@media(max-width:430px){body{font-size:16px}.mast,.shell,.nav ul{padding-left:15px;padding-right:15px}.nav ul{gap:3px 15px}.lab{padding-left:10px;padding-right:10px}.state-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.tile strong{font-size:.88rem}.layer-pattern span{font-size:.73rem}.choices label{min-height:44px}.am-node-text{font-size:15px}}
+@media print{header{background:white;color:var(--ink)}h1 span,.lead,.kicker{color:var(--ink)}.nav{display:none}.shell,.mast{padding:16px}.lab,.figure-flow{break-inside:avoid}.overview{gap:15px}}
+
+#chunk-view .state-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.token small{font:.68rem/1.35 var(--text)}
+.token.reused{min-width:49px;border:1px solid #7fb3a7;background:var(--wash);color:var(--teal)}
+.token.replayed{min-width:49px;border:1px dashed #ab765b;background:var(--sand);color:var(--amber)}</style>
+</head>
+<body>
+<header>
+  <div class="mast">
+    <p class="kicker">GATED DELTANET · 推理工程</p>
+    <h1>GDN 怎么记住过去<span>从混合注意力到性能与精度排障</span></h1>
+    <p class="lead">部署混合注意力模型时，长 prompt 首 token 变慢，或者开启投机解码后开始重复输出，可能都要查到 GDN 层。GDN 把历史写进固定形状的状态，减少了线性层随上下文增长的缓存开销。性能和精度要沿这份状态的创建、复用和提交来定位。</p>
+    <a class="home-link" href="/">返回博客首页</a>
+  </div>
+</header>
+<nav class="nav" aria-label="文章目录">
+  <ul><li><a href="#hybrid">混合模型</a></li><li><a href="#delta">递推公式</a></li><li><a href="#prefix">RadixCache 命中</a></li><li><a href="#prefill">Prefill 与调优</a></li><li><a href="#verify">投机验证与精度</a></li><li><a href="#debugging">排障</a></li></ul>
+</nav>
+<main class="shell">
+  <section id="hybrid" class="overview" aria-labelledby="hybrid-title">
+    <div>
+      <h2 id="hybrid-title">同一个请求，两种缓存</h2>
+      <p>以 Qwen3.5-27B 为例，64 个文本层中有 48 个 GDN 层和 16 个全注意力层。层类型由模型配置决定。每个 token 顺序经过这些层，各层用自己的缓存更新隐藏向量，后续层继续消费这个向量。</p>
+      <div class="layer-pattern" aria-label="模型中反复出现的四层顺序"><span>GDN</span><span>GDN</span><span>GDN</span><span>全注意力</span></div>
+      <p>全注意力层为已处理 token 保留各自的 K、V，新 query 仍可按内容访问整个因果前缀。GDN 层为每条活动序列保存短卷积窗口和递推矩阵，新 query 从矩阵中读出信息。前者的 KV 随上下文增长，后者的活动状态由头数、头维与卷积宽度决定。混合模型还要为全注意力层保留 KV，也可能为前缀快照和投机验证额外分配状态。以无分片的公开配置为例，全注意力层每个 token 写入的 K、V 各为 4 个头，每头 256 个元素。</p>
+      <p class="source"><a href="https://huggingface.co/Qwen/Qwen3.5-27B/blob/main/config.json">Qwen3.5-27B 配置</a> · <a href="https://github.com/sgl-project/sglang/blob/v0.5.15/python/sglang/srt/layers/attention/attention_registry.py">SGLang 层后端注册</a></p>
+    </div>
+    <figure class="figure-flow">
+      <svg viewBox="0 0 425 549" width="425" height="549" role="img" aria-label="请求先查 RadixCache 的复用边界，打包剩余 token。模型按层类型进入 GDN 或全注意力层，分别读写状态和 KV。本层输出继续传给后续层，得到供采样或接受判定使用的 logits。" xmlns="http://www.w3.org/2000/svg"><defs><marker id="am1-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="am-arrow" d="M0,0 L10,5 L0,10 z"/></marker></defs><g></g><g><g data-step="0"><path class="am-edge" d="M201.1,49 L201.1,60.5 Q201.1,72 201.1,83.5 L201.1,95" marker-end="url(#am1-arrow)"/></g><g data-step="1"><path class="am-edge" d="M201.1,130 L201.1,141.5 Q201.1,153 201.1,164.5 L201.1,176" marker-end="url(#am1-arrow)"/></g><g data-step="2"><path class="am-edge" d="M256,211 L292.1,222.5 Q328.3,234 328.3,245.5 L328.3,257" marker-end="url(#am1-arrow)"/></g><g data-step="2"><path class="am-edge" d="M146.1,211 L110,222.5 Q73.9,234 73.9,245.5 L73.9,257" marker-end="url(#am1-arrow)"/></g><g data-step="3"><path class="am-edge am-edge--dashed" d="M332.6,292 L335.4,303.5 Q338.3,315 338.3,326.5 L338.3,338" marker-end="url(#am1-arrow)"/></g><g data-step="4"><path class="am-edge am-edge--dashed" d="M69.6,292 L66.7,303.5 Q63.9,315 63.9,326.5 L63.9,338" marker-end="url(#am1-arrow)"/></g><g data-step="5"><path class="am-edge" d="M296.2,292 L275.1,303.5 Q254,315 235.8,326.5 L217.5,338" marker-end="url(#am1-arrow)"/></g><g data-step="6"><path class="am-edge" d="M101.1,292 L118.9,303.5 Q136.8,315 151.9,326.5 L166.9,338" marker-end="url(#am1-arrow)"/></g><g data-step="7"><path class="am-edge" d="M189.8,373 L189.8,384.5 Q189.8,396 189.8,407.5 L189.8,419" marker-end="url(#am1-arrow)"/></g><g data-step="8"><path class="am-edge" d="M189.8,454 L189.8,465.5 Q189.8,477 189.8,488.5 L189.8,500" marker-end="url(#am1-arrow)"/></g></g><g><g class="am-node am-node--round" data-key="请求 A / B" data-step="0"><rect class="am-node-shape" x="149.7" y="14" width="102.7" height="35" rx="17.5"/><text x="201.1" y="31.5" text-anchor="middle" dominant-baseline="central" class="am-node-text">请求 A / B</text></g><g class="am-node am-node--rect" data-key="RadixCache 查复用边界" data-step="0"><rect class="am-node-shape" x="116.2" y="95" width="169.7" height="35" rx="3"/><text x="201.1" y="112.5" text-anchor="middle" dominant-baseline="central" class="am-node-text">RadixCache 查复用边界</text></g><g class="am-node am-node--rect" data-key="打包未复用的 token" data-step="1"><rect class="am-node-shape" x="129.5" y="176" width="143.2" height="35" rx="3"/><text x="201.1" y="193.5" text-anchor="middle" dominant-baseline="central" class="am-node-text">打包未复用的 token</text></g><g class="am-node am-node--rect" data-key="GDN 层" data-step="2"><rect class="am-node-shape" x="290.2" y="257" width="76.1" height="35" rx="3"/><text x="328.3" y="274.5" text-anchor="middle" dominant-baseline="central" class="am-node-text">GDN 层</text></g><g class="am-node am-node--rect" data-key="全注意力层" data-step="2"><rect class="am-node-shape" x="27.4" y="257" width="93" height="35" rx="3"/><text x="73.9" y="274.5" text-anchor="middle" dominant-baseline="central" class="am-node-text">全注意力层</text></g><g class="am-node am-node--rect" data-key="卷积窗口与递推状态" data-step="3"><rect class="am-node-shape" x="265.8" y="338" width="145" height="35" rx="3"/><text x="338.3" y="355.5" text-anchor="middle" dominant-baseline="central" class="am-node-text">卷积窗口与递推状态</text></g><g class="am-node am-node--rect" data-key="逐 token KV" data-step="4"><rect class="am-node-shape" x="14" y="338" width="99.8" height="35" rx="3"/><text x="63.9" y="355.5" text-anchor="middle" dominant-baseline="central" class="am-node-text">逐 token KV</text></g><g class="am-node am-node--rect" data-key="本层输出" data-step="5"><rect class="am-node-shape" x="149.8" y="338" width="80" height="35" rx="3"/><text x="189.8" y="355.5" text-anchor="middle" dominant-baseline="central" class="am-node-text">本层输出</text></g><g class="am-node am-node--rect" data-key="后续层与 logits" data-step="7"><rect class="am-node-shape" x="130.6" y="419" width="118.2" height="35" rx="3"/><text x="189.8" y="436.5" text-anchor="middle" dominant-baseline="central" class="am-node-text">后续层与 logits</text></g><g class="am-node am-node--rect" data-key="采样或接受判定" data-step="8"><rect class="am-node-shape" x="130.3" y="500" width="119" height="35" rx="3"/><text x="189.8" y="517.5" text-anchor="middle" dominant-baseline="central" class="am-node-text">采样或接受判定</text></g></g></svg>
+      <figcaption>RadixCache 先确定可跳过的前缀。实线是数据流，虚线是各层读写的缓存。模型层表决定每一层走哪边。</figcaption>
+    </figure>
+  </section>
+  <article>
+    <section id="delta" aria-labelledby="delta-title">
+      <h2 id="delta-title">一个 token 如何改写状态</h2>
+      <p>教学批次有两个请求。A 的 prompt 是 A1、A2、A3，B 的 prompt 只有 B1。先盯住 GDN 层的一个头。令 key 维为 2、value 维为 1，状态矩阵 <code>S</code> 是一个两行一列的向量。真实模型先将本层输入投影为 <code>q/k/v/z</code> 与 <code>b/a</code>，再对拼好的 QKV 做短因果卷积和 SiLU。普通 NPU chunk 路径在算子内归一化 <code>q/k</code>，用 <code>α = exp(g)</code> 控制保留多少旧状态，用 <code>β = sigmoid(b)</code> 控制本次改写多少。<code>g</code> 来自 <code>a</code> 和每头参数 <code>A_log</code>、<code>dt_bias</code>。</p>
+      <p>先衰减历史，再用当前 key 读出预测值。把当前 value 与这个预测的差沿 key 方向写回。本文把 key 放在行、value 放在列，用下面的形式记账。</p>
+      <div class="equations mono" aria-label="Gated DeltaNet 递推公式">
+        <span>Uₜ = αₜ Sₜ₋₁</span>
+        <span>δₜ = vₜ − kₜᵀ Uₜ</span>
+        <span>Sₜ = Uₜ + βₜ · kₜ δₜᵀ</span>
+        <span>oₜ = scale · qₜᵀ Sₜ</span>
+      </div>
+      <p>A1 写入第一行，A2 写入第二行并把第一行衰减一半。到 A3 时，第一行先从 1 变成 0.5，再写入 <code>0.5 × (5 − 0.5) = 2.25</code>，所以 A3 从新状态读到 2.75。第二行同时衰减成 1.5。新 query 读取的是写入后的状态。同一个 key 再出现时，更新量取决于它从当前状态读出的值。</p>
+      <figure class="lab" aria-labelledby="state-title">
+        <h3 id="state-title">图 1 · 逐 token 读写</h3>
+        <figcaption>教学示例 · 初始状态为零，α = β = 0.5，q = k，scale = 1。每个选项显示这一步实际变化的两行。</figcaption>
+        <fieldset><legend>选择 A 中的 token</legend><div class="choices" id="state-controls">
+          <label><input type="radio" name="step" value="0">A1</label><label><input type="radio" name="step" value="1">A2</label><label><input type="radio" name="step" value="2" checked>A3</label><label><input type="radio" name="step" value="3">A4</label><label><input type="radio" name="step" value="4">A5</label><label><input type="radio" name="step" value="5">A6</label>
+        </div></fieldset>
+        <div id="state-grid" class="state-grid" aria-live="polite" aria-atomic="true"></div>
+        <noscript><p>A3 的旧状态为 [1, 3]，衰减后为 [0.5, 1.5]，新状态为 [2.75, 1.5]。</p></noscript>
+      </figure>
+      <p>固定头数与头维后，每步更新只读写这一份状态，处理 L 个 token 的递推成本随 L 线性增加。训练或长 prompt 的 prefill 可以把等价的递推改写成块内并行计算和块间状态传播。论文的递推写法采用转置约定。真实 NPU 路径还会给 query 读出乘 <code>1/√Dk</code>，再由模型用 <code>z</code> 做门控归一化和输出投影。</p>
+      <p class="source"><a href="https://arxiv.org/html/2412.06464v3#S3">Gated Delta Networks v3，第 3 节</a> · <a href="https://github.com/sgl-project/sglang/blob/v0.5.15/python/sglang/srt/models/qwen3_5.py">Qwen3.5 GDN 层源码</a></p>
+    </section>
+
+    <section id="prefix" aria-labelledby="prefix-title">
+      <h2 id="prefix-title">RadixCache 命中后，GDN 从哪继续</h2>
+      <p>现在让一个新请求 B′ 把 A 的 prompt 接在自己的 B1 前面，输入变成 <code>[A1,A2,A3,B1]</code>。A 先前已经计算过这段共享前缀。对全注意力层，复用到位置 <code>m</code> 需要前 <code>m</code> 个 token 的 KV。对 GDN 层，还需要<strong>正好在第 m 个 token 处理完时</strong>的卷积窗口和递推矩阵。两种缓存都准备好，整个混合模型才能跳过这 <code>m</code> 个 token。</p>
+      <p>以 SGLang v0.5.15 的设备侧 <code>MambaRadixCache</code> 为例。缓存注册器识别到混合 GDN 模型，在启用前缀缓存且走设备侧专用树时选择它。调度器用 <code>RadixKey</code> 查询，键由 token ID 和缓存命名空间组成，例如 LoRA 或 cache salt。正常生成最多把输入匹配到倒数第二个 token，从而至少留一枚 token 给本轮前向产生 logits。按位置请求输入 logprob 时，匹配上限还可能更小。</p>
+      <p>树边可以压缩一串 token。节点的 <code>value</code> 存该段的 KV 池索引，<code>mamba_value</code> 是节点端点的一枚 Mamba 快照槽索引。这个槽覆盖本 rank 的所有 GDN 层。卷积池和递推池都把请求槽放在第 2 个轴，概念形状分别是 <code>[层, 槽, 窗口, 通道]</code> 和 <code>[层, 槽, value头, 两个状态维]</code>。查找会沿相同 token ID 和页边界走，记下最后一个有快照的端点，再把返回的 KV 索引截到该点。若在压缩边中途分裂，可以把 KV 索引分两段，新端点的 <code>mamba_value</code> 仍为空。更新较晚的递推状态也无法直接切出较早的快照。</p>
+      <p>假设 KV 路径匹配到 A3，而 A3 的快照已被回收，A2 的快照还在。此时 <code>prefix_indices</code> 只有前两个 token 的 KV 索引。调度器把它们填进 B′ 的请求到 KV 槽映射，只为 A3、B1 分配新位置。与此同时，缓存命中登记源快照槽，例如 7，给 B′ 分配独立工作槽，例如 11，并将请求到 Mamba 槽的映射指向 11。普通目标模型 extend 前，运行器在前向流上把 7 中所有 GDN 层的 <code>conv</code> 和 <code>temporal</code> 复制到 11。这个路径在代码中称为 COW。后续卷积和递推读写 11，其他请求仍可从 7 恢复。</p>
+      <p>在单请求 B′ 的这轮 extend 中，<code>extend_prefix_lens = [2]</code>，只打包 A3、B1，所以 <code>cu_seqlens = [0,2]</code>。这组偏移从本轮 token 缓冲区的起点计数。复用的两枚 token 不占缓冲区位置。继续用上节的教学投影，槽 11 从 A2 的递推状态 <code>[1,3]</code> 和卷积窗口 <code>[0,1,2]</code> 开始，重算 A3 得到 <code>[2.75,1.5]</code>，再处理 B1 得到 <code>[4.6875,0.75]</code>。如果 A3 的快照也在，直接恢复 A3，extend 只剩 B1。两条路径应得到相同的 B1 状态。首轮独立 B 的 B1 则应从零开始，读出 4。</p>
+            <figure class="lab" aria-labelledby="chunk-title">
+        <h3 id="chunk-title">图 2 · 前缀命中怎样改变切块</h3>
+        <figcaption>教学示例 · A、B 首轮没有复用。新请求 B′ 的 token 路径总能匹配到 A3，切换快照位置，观察本轮初态、输入和切块。A2、A3 是假设已有的树节点，数字不代表线上快照间隔。</figcaption>
+        <div class="controls-pair">
+          <fieldset><legend>请求与可用快照</legend><div class="choices">
+            <label><input type="radio" name="prefix" value="cold" checked>首轮 A、B</label>
+            <label><input type="radio" name="prefix" value="3">B′ 命中 A3</label>
+            <label><input type="radio" name="prefix" value="2">B′ 回退到 A2</label>
+            <label><input type="radio" name="prefix" value="0">B′ 无快照</label>
+          </div></fieldset>
+          <fieldset><legend>选择块宽</legend><div class="choices">
+            <label><input type="radio" name="chunk" value="2" checked>教学 C = 2</label>
+            <label><input type="radio" name="chunk" value="64">通用 FLA C = 64</label>
+          </div></fieldset>
+        </div>
+        <div id="chunk-view" aria-live="polite" aria-atomic="true"></div>
+        <noscript><p>首轮 C = 2 的块索引为 [[0,0], [0,1], [1,0]]。若 A3 无快照而 A2 有，B′ 的重算后缀是 [A3,B1]，从 A2 的 SSM [1,3] 开始。</p></noscript>
+      </figure>
+      <h3>快照怎样写回树，又怎样丢失</h3>
+      <p>快照会在请求或 prefill 分段的提交路径上入树。使用额外跟踪槽时，调度器选择本轮可跟踪的对齐位置，把目标槽传给各层。卷积保存该位置之前的输入窗口，递推按边界从终态或 chunk 中间状态 <code>h</code> 取一份副本。缓存写入时用 <code>mamba_last_track_seqlen</code> 截取同样长度的 token 和 KV 索引，再挂上已写好的槽。继续运行的请求可以把已写好的跟踪槽交给树，换一个空槽继续跟踪。普通的无额外跟踪槽分支要求 KV 页宽为 1。在请求还要继续运行时，它会把活动槽复制成树上的快照。一次请求内部的下一段 chunked prefill 可以沿用自己的工作槽，跨请求复用才需要从树上的快照初始化。普通路径中，前缀找得更长但缺快照时，代码还会计算对齐后的 <code>mamba_branching_seqlen</code>，供后续 prefill 在满足跟踪条件时补保存。它只是候选记录点，本轮实际跳过多少 token 仍由已有快照决定。这一版将 prefill 的快照对齐粒度取为 KV 页宽与模型 Mamba chunk 宽度的较大值，并要求较小的整除较大的。投机验证跨过的快照间隔由验证后的跟踪逻辑处理，图 2 的教学块宽只用于算子切块。</p>
+      <p>设备侧专用树分别跟踪 KV 与 Mamba 的回收。内部节点的 Mamba 槽被回收时，节点及 KV 索引还能保留，这就会出现图中的“KV 仍匹配，快照已缺失”。如果另一个请求还能匹配到 A4，且 A4 有快照，A3 快照缺失也可以用 A4。请求被接纳后，引用计数保护已用端点的快照和到根路径的 KV。在后续的 Unified Radix Cache 中，同一原则由 FULL、MAMBA 等组件组合实现。排查设备侧命中率时，可以同时记录 token 路径长度、实际跳过的前缀长度、快照源槽和新请求工作槽。前两个长度的差能直接指出这次还要重算多少已匹配 token。</p>
+      <p class="source"><a href="https://github.com/sgl-project/sglang/blob/v0.5.15/python/sglang/srt/mem_cache/registry.py">缓存类型选择</a> · <a href="https://github.com/sgl-project/sglang/blob/v0.5.15/python/sglang/srt/mem_cache/mamba_radix_cache.py">混合树的查找、分裂和回收</a> · <a href="https://github.com/sgl-project/sglang/blob/v0.5.15/python/sglang/srt/managers/schedule_batch.py">请求匹配与快照跟踪</a> · <a href="https://github.com/sgl-project/sglang/blob/v0.5.15/python/sglang/srt/server_args.py#L6520">快照对齐规则</a> · <a href="https://github.com/sgl-project/sglang/blob/v0.5.15/python/sglang/srt/mem_cache/common.py">请求到 KV 槽的映射</a> · <a href="https://github.com/sgl-project/sglang/blob/v0.5.15/python/sglang/srt/model_executor/model_runner.py">前向流上的状态初始化</a> · <a href="https://github.com/sgl-project/sglang/blob/v0.5.15/python/sglang/srt/mem_cache/memory_pool.py">Mamba 状态池</a> · <a href="https://www.sglang.io/blog/unified-radix-cache">Unified Radix Cache 设计</a></p>
+    </section>
+    <section id="prefill" aria-labelledby="prefill-title">
+      <h2 id="prefill-title">Prefill 怎样切块，优化搬走了什么</h2>
+      <p>回到图 2 的首轮 A、B。调度器把 A1、A2、A3、B1 接成一条 token 轴，从各请求的本轮新增长度得到 <code>query_start_loc = [0, 3, 4]</code>。运行器在模型前向前准备批次元数据。Qwen3.5 的线性层把投影结果交给 <code>RadixLinearAttention</code>，混合后端按层切到 Ascend GDN。在普通 extend 中，后端用这组边界给短卷积划分请求，再把同一组边界作为 <code>cu_seqlens</code> 传给 chunk 核。请求槽来自请求到 Mamba 状态池的映射。已命中的前缀提供初始状态，新请求使用零初态。</p>
+      <p>用 <code>T</code> 表示本轮打包 token 数，<code>Hk/Hv</code> 表示本 rank 的 key/value 头数，<code>Dk/Dv</code> 表示头维。短卷积前的 <code>mixed_qkv</code> 是 <code>[T, 2·Hk·Dk + Hv·Dv]</code>，卷积接口把通道放在前面。卷积后，Q/K 整理成 <code>[1,T,Hk,Dk]</code>，V 是 <code>[1,T,Hv,Dv]</code>，衰减和更新门按 token 与 value 头提供。以无分片的公开模型形状代入，A、B 合批的 Q/K 是 <code>[1,4,16,128]</code>，V 与 chunk 输出是 <code>[1,4,48,128]</code>。后端把终态按请求槽写回，模型把每个 token 的输出交给门控归一化与输出投影。</p>
+      <p>通用 FLA prefill 路径在块内累加对数衰减、构造 key 的交互项并做三角求解，接着传播块间状态、计算各 token 的输出。切块从每条请求自己的起点开始。把教学块宽设成 2，A 的第二块从 A2 的终态 <code>[1, 3]</code> 出发，B 的第一块从 <code>[0, 0]</code> 出发。这一轮 A 和 B 是独立请求。若把 A 的终态串到 B1，B1 会读到 4.6875，正确值是 4。B′ 中的同一读数 4.6875 来自真实共享的输入前缀。</p>
+
+      <p><strong>已合入的改动发生在短卷积之前。</strong>开启前缀状态跟踪且有请求要保存快照时，旧路径在每个 GDN 层用 <code>nonzero()</code> 找到掩码为真的批行，再 gather 到目标槽。假如掩码是 <code>[True, False]</code>，跟踪槽是 <code>[7, 11]</code>，结果就是 <code>[7]</code>。新路径在批次元数据初始化时计算并存下 <code>[7]</code>，各层用同一索引，把各自 <code>track_conv_indices</code> 指向的投影窗口写入层内的槽 7。动态结果长度可能让 NPU 的 <code>nonzero()</code> 等待主机获知形状。若 48 个 GDN 层都走这条路径，目标索引计算可从每层一次降到本批一次，逐层窗口写入仍然存在。</p>
+      <p><strong>整套 chunk 元数据预计算是另一项提案。</strong>每个块属于哪条请求、块偏移是几，都只依赖长度和相应 tile 规格。提案利用调度器已有的 CPU 长度先构造这些表，再把表传给通用 FLA 子核，用来绕开各层的重复准备和部分设备到主机标量读取。图 2 的 <code>[(0,0), (0,1), (1,0)]</code> 就是这种表。每层输入相关的 <code>g</code>、它的累加值与衰减仍须计算。已核对的上游发布路径中，卷积入口已经接收 CPU 长度，chunk 调用只传设备侧序列边界和初态。配套 FLA 内核还有独立的默认路由变更，通用路径默认生效，MegaGDN 由显式选择进入。后续 SGLang 发布又将部分卷积调用换到原生 NPU 算子。因此，比较性能前要查清实际命中的算子。</p>
+      <p>融合路径还受每个 rank 的头数和数值格式限制。以该算子包的公开版本为例，Qwen3.5-27B 的 GDN 若将 48 个 value 头和 16 个 key 头均分成八份，各 rank 得到 <code>(Hv,Hk) = (6,2)</code>，而 MegaGDN 的宿主端检查不接受 6 个本地 value 头。该版本的 Python 包装还会把 Q/K/V、β 和已有初态转成 FP16。比较融合与通用路径时，可以先用同一组 <code>q/k/v/g/β</code> 和初态对齐每步输出及终态，再单独测性能。</p>
+      <p>原帖的卷积索引实验报告首 token 延迟下降，单 token 输出间隔变动较小，硬件栏和基线版本不足以独立复跑。chunk 提案对比同时换了运行时和算子包，两个提案对同组数字的模型标注也有出入。这些记录可用于选择剖析切入点，无法给单项改动分配收益。实际 A/B 应固定模型及量化、运行时和算子包、硬件及并行拓扑、长度分布、并发、缓存命中率和投机设置，再看 TTFT、TPOT、吞吐与 profiler。针对索引搬移，优先数 <code>nonzero</code>、标量读取及其前后的设备空洞，并核对空洞是否从层内移到每批初始化。</p>
+      <p class="source"><a href="https://github.com/sgl-project/sglang/blob/v0.5.15/python/sglang/srt/hardware_backend/npu/attention/ascend_gdn_backend.py">Ascend GDN v0.5.15</a> · <a href="https://github.com/sgl-project/sglang/blob/v0.5.15/python/sglang/srt/layers/attention/linear/kernels/gdn_triton.py">NPU chunk 分派</a> · <a href="https://github.com/sgl-project/sgl-kernel-npu/blob/2026.7.0/python/sgl_kernel_npu/sgl_kernel_npu/fla/chunk.py">通用 FLA 子核</a> · <a href="https://github.com/sgl-project/sgl-kernel-npu/blob/2026.7.0/python/sgl_kernel_npu/sgl_kernel_npu/fla/mega_chunk_gdn.py">MegaGDN 包装</a> · <a href="https://github.com/sgl-project/sgl-kernel-npu/blob/2026.7.0/csrc/mega_chunk_gdn/op_host/mega_chunk_gdn.cpp">融合核输入检查</a> · <a href="https://github.com/sgl-project/sglang/blob/v0.5.18/python/sglang/srt/hardware_backend/npu/attention/ascend_gdn_backend.py">后续卷积调用</a></p>
+    </section>
+
+    <section id="verify" aria-labelledby="verify-title">
+      <h2 id="verify-title">投机验证后，哪一步可以写进缓存</h2>
+      <p>A 的 prompt 处理完后，首枚输出可以由 prefill 的 logits 采样得到。普通 decode 把它作为 A4 输入，读写 A 的卷积窗口和递推状态。启用投机解码时，例子改走一条线性候选链，目标模型一次消费 A4、A5、A6，验证后只提交正确路径上最后一步的状态。A4 是这一轮已知的输入 token，A5、A6 才是待验证的草稿续写。以下步数按目标核实际消费的 token 计。</p>
+      <p>Ascend 后端在 target verify 分支把输入排成 <code>[图批大小, 验证步数, QKV 通道]</code>，用短卷积更新工作窗口，再调用原生递推算子，写入每步递推状态，代码将这类状态称为 SSM state。运行器用固定大小的图桶回放时，假定 B 已结束，只有 A 一个真实请求，图桶仍可能保留两行。若每行验证 3 步，旧索引表把 padding 行填成 <code>[0,0,0]</code>。这三个写入位置都指向 A4 的临时槽 0。合入修复按完整图桶分配 <code>[0,1,2]</code> 与 <code>[3,4,5]</code>，而后续提交只读真实行。此处区分临时槽编号与请求在状态池中的持久槽编号。</p>
+      <p>假设只提交 A4、A5，A 的工作槽必须含 A5 的 SSM 状态 <code>[1.84375, 1.4375]</code>。若这轮还跨过前缀快照边界 A4，快照槽则需要 A4 的状态 <code>[1.375, 2.875]</code>。临时槽 0 的冲突可以破坏快照，即使工作槽提交的是临时槽 1。短卷积也需要分开恢复。用单通道卷积输入 <code>x₁…x₆ = 1…6</code> 演示，宽度为 4，A5 的窗口是 <code>[3,4,5]</code>，A4 的窗口是 <code>[2,3,4]</code>。Ascend 路径先把验证后的工作窗口复制给快照槽，再依照各槽应保留的步数独立回退。若复制发生在工作窗口回退之后，快照就可能缺失所需历史。</p>
+      <figure class="lab" aria-labelledby="verify-figure">
+        <h3 id="verify-figure">图 3 · 图回放槽位与状态提交</h3>
+        <figcaption>教学示例 · A 是真实请求，第二行是 padding，快照落在 A4。橙色标出槽位冲突，绿色下边线标出要提交的临时槽。</figcaption>
+        <div class="controls-pair">
+          <fieldset><legend>临时槽分配</legend><div class="choices">
+            <label><input type="radio" name="mapping" value="old">修复前</label>
+            <label><input type="radio" name="mapping" value="new" checked>修复后</label>
+          </div></fieldset>
+          <fieldset><legend>提交到哪一步</legend><div class="choices">
+            <label><input type="radio" name="accept" value="1">A4</label>
+            <label><input type="radio" name="accept" value="2" checked>A5</label>
+            <label><input type="radio" name="accept" value="3">A6</label>
+          </div></fieldset>
+        </div>
+        <div id="verify-view" aria-live="polite" aria-atomic="true"></div>
+        <noscript><p>修复后 A 行用槽 [0,1,2]，padding 行用槽 [3,4,5]。提交到 A5 时，工作槽读临时槽 1，A4 快照读临时槽 0。</p></noscript>
+      </figure>
+      <p>较早合入的一项兼容修复把递推算子的接受步数关键字统一成算子签名所需的 <code>num_accepted_tokens</code>。图回放精度修复随后的合入内容处理了临时索引别名，以及验证后的 SSM 与短卷积快照提交。发布版中的验证提交由共享辅助函数调用，后端仍负责具体的状态恢复。原帖还描述了采样路径的 Top‑K 并列行为，但该合入版本的 diff 未改采样文件。原帖报告了评测和重复推理改善，模型名称在摘要与评测段落不一致，故这些结果只说明原帖观察到症状变化。另一份关于有前缀和无前缀混批时 SSM 转置的修正停在提案阶段。它提示了另一类排查方向：检查池与算子对 K/V 轴的读写约定。尤其当 <code>Dk = Dv = 128</code> 时，转置后形状仍相同，应该用非对称数据和 stride 核对实际含义。</p>
+      <p class="source"><a href="https://github.com/sgl-project/sglang/blob/v0.5.15/python/sglang/srt/hardware_backend/npu/attention/ascend_hybrid_linear_attn_backend.py">Ascend 图回放和状态提交</a> · <a href="https://github.com/sgl-project/sglang/blob/v0.5.15/python/sglang/srt/speculative/spec_utils.py">验证步的提交与前缀跟踪</a> · <a href="https://github.com/sgl-project/sgl-kernel-npu/blob/2026.7.0/python/sgl_kernel_npu/sgl_kernel_npu/mamba/mamba_state_update_triton.py">临时状态搬运与卷积窗口回退</a></p>
+    </section>
+
+    <section id="debugging" aria-labelledby="debugging-title">
+      <h2 id="debugging-title">从第一处偏差开始查</h2>
+      <p>固定输入和目标模型权重，先用同一条 token 序列对齐普通 prefill 和逐步递推，记录卷积输出、门值、每步 GDN 输出与终态。把 A、B 分开跑，再合批跑。沿用 A 的首个 chunk 或前缀快照，再跑同一后缀。这样能在进入整模型准确率评测之前看见第一处偏差。</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">最早出现偏差的场景</th><th scope="col">优先比对</th></tr></thead>
+          <tbody>
+            <tr><td>变长合批或跨 chunk</td><td><code>cu_seqlens</code>、初始状态、块偏移、最后一个不满块。核对 B1 是否从 B 的状态开始。</td></tr>
+            <tr><td>前缀命中之后</td><td>用同一串输入比较冷跑与命中后的第一枚新 token。核对树匹配位置、实际复用边界、源槽和工作槽，以及 SSM 的 K/V 轴和短卷积窗口。观测 <code>dtype</code>、<code>stride</code> 与存回再加载的值。</td></tr>
+            <tr><td>仅图回放或投机验证后</td><td>真实行与 padding 行的临时槽、提交步和跟踪步。先比较算子状态，再比较 logits 与草稿选择。</td></tr>
+            <tr><td>单请求也有小误差且随长度增大</td><td>对齐 Q/K 归一化、query 缩放、<code>g/β</code> 的转换、累加和状态存储精度。用高精参考找到误差首次放大的边界。</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <h3>排障时要核对的行为</h3>
+      <details><summary>长上下文下的 KV 与状态占用</summary><p>GDN 每步更新固定形状的状态，短卷积历史也固定。混合模型的全注意力层仍保存逐 token KV，此外前缀快照和验证缓冲还占用独立空间。</p></details>
+      <details><summary>RadixCache 匹配到 A3，实际复用到 A2</summary><p>全注意力的 KV 可以按 token 截取。GDN 需要复用边界处的确切递推矩阵和卷积窗口。A3 缺快照时，A2 是同时具备两类缓存的最深端点。恢复 A2 后重算 A3 与新后缀。</p></details>
+      <details><summary>预计算索引的等价性与性能验证</summary><p>在相同批次和层上比对目的槽、复制窗口与递推终态，覆盖空掩码、部分命中和全部命中。再用 profiler 确认每层的动态索引准备移到批次初始化，单独测主机等待与首 token 延迟。</p></details>
+      <details><summary>通过下一轮输出来验证回滚状态</summary><p>本轮输出可以先算对，验证后的状态提交却写错。直到同一请求的下一轮 decode，或其他请求命中这份前缀快照，错误状态才参与计算。</p></details>
+    </section>
+    <footer>工程案例来自 AndyLI429 在 SGLang 与配套算子库中的公开贡献。源码讲解以 SGLang v0.5.15 为主，算法采用 GDN 论文 v3。交互数字为教学用 CPU 算例。原帖的板端观测只作背景。</footer>
+  </article>
+</main>
+<script>
+"use strict";
+
+const promptA = ["A1", "A2", "A3"];
+const promptB = ["B1"];
+const keysA = [0, 1, 0, 1, 0, 1];
+const valuesA = [4, 6, 5, 5, 3, 1];
+const zeros = [0, 0];
+const stateSteps = [];
+
+function runStep(previous, key, value) {
+  const decayed = previous.map(component => component * 0.5);
+  const residual = value - decayed[key];
+  const state = decayed.slice();
+  state[key] += 0.5 * residual;
+  return {previous, decayed, residual, state, output: state[key]};
+}
+
+for (const [i, key] of keysA.entries()) {
+  const previous = i === 0 ? zeros : stateSteps[i - 1].state;
+  stateSteps.push(runStep(previous, key, valuesA[i]));
+}
+
+const pair = values => "[" + values.join(", ") + "]";
+const tile = (label, value, accent = "") =>
+  '<div class="tile ' + accent + '"><span>' + label + '</span><strong>' + value + '</strong></div>';
+const selected = name => document.querySelector('input[name="' + name + '"]:checked').value;
+const show = (id, markup) => { document.getElementById(id).innerHTML = markup; };
+
+function updateState() {
+  const i = Number(selected("step"));
+  const row = stateSteps[i];
+  const key = keysA[i] === 0 ? "[1, 0]" : "[0, 1]";
+  show("state-grid", [
+    tile("q = k，目标值 v", key + " / " + valuesA[i]),
+    tile("旧状态 Sₜ₋₁", pair(row.previous)),
+    tile("衰减后 Uₜ", pair(row.decayed)),
+    tile("残差 δₜ", row.residual),
+    tile("新状态 Sₜ", pair(row.state), "result"),
+    tile("读出 oₜ", row.output, "result"),
+  ].join(""));
+}
+
+function updateChunks() {
+  const size = Number(selected("chunk"));
+  const stage = selected("prefix");
+  const cold = stage === "cold";
+  const resume = cold ? 0 : Number(stage);
+  const joined = [...promptA, ...promptB];
+  const batches = cold ? [promptA, promptB] : [joined.slice(resume)];
+  const boundaries = [0];
+  const offsets = [0];
+  const indices = [];
+  const rows = batches.map((tokens, request) => {
+    boundaries.push(boundaries.at(-1) + tokens.length);
+    const chunks = [];
+    for (let start = 0; start < tokens.length; start += size) {
+      indices.push(pair([request, chunks.length]));
+      const cells = tokens.slice(start, start + size).map(token => '<span class="token">' + token + '</span>').join("");
+      chunks.push('<div class="chunk' + (request ? ' second' : '') + '">' + cells + '</div>');
+    }
+    offsets.push(offsets.at(-1) + chunks.length);
+    const label = cold ? (request ? "请求 B" : "请求 A") : "本轮 B′";
+    return '<div class="chunk-row"><span class="row-label">' + label +
+      '</span><div class="strip">' + chunks.join("") + '</div></div>';
+  });
+
+  let prefix = "";
+  let endState;
+  if (cold) {
+    endState = 'A 的终态 ' + pair(stateSteps[2].state) + ' · B1 从 ' + pair(zeros) +
+      ' 开始，读出 ' + runStep(zeros, 0, 8).output;
+  } else {
+    const candidates = promptA.map((token, i) => {
+      const reused = i < resume;
+      return '<span class="token ' + (reused ? 'reused' : 'replayed') + '">' + token +
+        '<small>' + (reused ? '复用' : '重算') + '</small></span>';
+    });
+    const initial = resume ? stateSteps[resume - 1].state : zeros;
+    const initialWindow = [0, 0, 0, 1, 2, 3].slice(resume, resume + 3);
+    const src = resume === 3 ? 9 : 7;
+    let tailState = initial;
+    for (let i = resume; i < promptA.length; i++) {
+      tailState = runStep(tailState, keysA[i], valuesA[i]).state;
+    }
+    const b = runStep(tailState, 0, 8);
+    prefix = '<div class="chunk-row"><span class="row-label">树上匹配</span><div class="strip">' +
+      candidates.join("") + '</div></div><div class="state-grid">' +
+      tile("KV 路径匹配 / 实际复用", "3 / " + resume) +
+      tile("Mamba 槽恢复", resume ? src + " → 11" : "工作槽 11 清零") +
+      tile("初始 SSM", pair(initial), "result") + tile("初始卷积窗口", pair(initialWindow), "result") + '</div>';
+    endState = "B1 的终态 " + pair(b.state) + " · 读出 " + b.output;
+  }
+  show("chunk-view", prefix + rows.join("") +
+    '<div class="computed">cu_seqlens = ' + pair(boundaries) + '<br>块索引 = [' + indices.join(", ") +
+    ']<br>块偏移 = ' + pair(offsets) + '</div><small class="note">' + endState + '</small>');
+}
+
+function updateVerify() {
+  const legacy = selected("mapping") === "old";
+  const step = Number(selected("accept")) - 1;
+  const accepted = stateSteps[step + 3];
+  const track = stateSteps[3];
+  const labels = ["A4", "A5", "A6"];
+  const pad = legacy ? [0, 0, 0] : [3, 4, 5];
+  const actualSlots = labels.map((token, i) => {
+    const style = (i === step ? " committed" : "") + (i === 0 && legacy ? " alias" : "");
+    return '<span class="slot' + style + '"><small>' + token + '</small>槽 ' + i + '</span>';
+  });
+  const paddedSlots = pad.map(i => '<span class="slot' + (legacy ? " alias" : "") + '">槽 ' + i + '</span>');
+  const workSuffix = legacy && step === 0 ? " · 有覆盖风险" : "";
+  const trackSuffix = legacy ? " · 有覆盖风险" : "";
+  show("verify-view",
+    '<div class="slot-row"><span class="row-label">真实 A</span><div class="strip">' + actualSlots.join("") +
+    '</div></div><div class="slot-row"><span class="row-label">Padding</span><div class="strip">' +
+    paddedSlots.join("") + '</div></div><div class="state-grid">' +
+    tile("工作槽 · 期望 SSM", pair(accepted.state), "result") +
+    tile("工作槽 · 卷积窗口", pair([2 + step, 3 + step, 4 + step])) +
+    tile("A4 快照 · 期望 SSM", pair(track.state)) +
+    '</div><div class="computed">工作槽读临时槽 ' + step + workSuffix +
+    '<br>A4 快照读临时槽 0' + trackSuffix + ' · 卷积窗口 [2, 3, 4]</div>' +
+    '<small class="note">' + (legacy ? "Padding 与 A4 复用槽 0，是否观察到错误取决于实际写入。" :
+      "Padding 写入独立的临时槽，提交阶段只读取真实请求的候选步。") + '</small>');
+}
+
+const interactives = [["step", updateState], ["chunk", updateChunks], ["prefix", updateChunks],
+  ["mapping", updateVerify], ["accept", updateVerify]];
+for (const [name, update] of interactives) {
+  for (const input of document.querySelectorAll('input[name="' + name + '"]')) {
+    input.addEventListener("change", update);
+  }
+}
+updateState();
+updateChunks();
+updateVerify();
+</script>
+</body>
+</html>
