@@ -1,0 +1,443 @@
+---
+layout: false
+title: "DeepInfer 在 Ascend 950 上怎样算出一个 token"
+date: 2026-12-06 16:21:00 +0800
+categories: [AI, 推理优化]
+tags: [deepinfer, ascend, flashmla, deepgemm, deepselect, deepep]
+permalink: /posts/deepinfer-ascend/
+description: "沿一个 token 追踪昇腾 950 上的 DeepInfer，详解 FlashMLA、在线 softmax、FP8 投影，以及 Mega MoE 和 DeepEP 分段专家并行。"
+excerpt: "用四库调用关系图和三个交互算例，读懂 Ascend 950 上的稀疏注意力、FP8 投影和专家并行。"
+---
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="沿一个 token 追踪 DeepInfer 在 Ascend 950 上的稀疏注意力、FP8 投影和 Mega MoE。">
+<title>DeepInfer 在 Ascend 950 上怎样算出一个 token</title>
+<link rel="canonical" href="https://andyli429.github.io/posts/deepinfer-ascend/">
+<style>
+:root{color-scheme:light;--paper:#f7f4eb;--white:#fffdf7;--ink:#152724;--muted:#4b615a;--green:#155850;--dark:#122d29;--line:#c9d2c7;--mint:#dcefe6;--gold:#f4dab0;--edge:clamp(18px,5vw,74px);--sans:"Source Han Sans SC","Microsoft YaHei UI","PingFang SC",sans-serif;--serif:"Source Han Serif SC","Noto Serif CJK SC","Songti SC","SimSun",serif;--mono:"Cascadia Mono","Consolas",monospace}
+*{box-sizing:border-box}
+html{scroll-padding-top:5.6rem}
+body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.86 var(--sans);overflow-wrap:anywhere}
+a{color:var(--green);text-decoration-thickness:1px;text-underline-offset:.23em}
+a:hover{text-decoration-thickness:2px}
+:focus-visible{outline:3px solid #ab541e;outline-offset:3px}
+.skip{position:absolute;top:8px;left:12px;transform:translateY(-150%);padding:6px 12px;background:var(--white);z-index:20}
+.skip:focus{transform:none}
+.hero{padding:clamp(42px,7vw,96px) var(--edge) 32px;background:var(--dark);color:#f5f5e7;position:relative;isolation:isolate;overflow:hidden}
+.hero::before{content:"";position:absolute;inset:0 0 0 52%;z-index:-1;background:repeating-linear-gradient(90deg,transparent 0 33px,#86c5ad22 33px 34px),repeating-linear-gradient(0deg,transparent 0 33px,#86c5ad22 33px 34px);mask-image:linear-gradient(110deg,transparent,#000)}
+.hero-inner,.nav-inner,.page{max-width:1150px;margin:auto}
+.hero h1{margin:0 0 .34em;font:700 clamp(39px,7.1vw,82px)/1.07 var(--serif);letter-spacing:-.035em;text-wrap:balance}
+.hero h1 .title-start,.hero h1 .title-end{display:block}
+.hero h1 .brand{display:block;color:#a8e0c7;font:700 1.08em/1.05 Georgia,serif;letter-spacing:-.057em}
+.lead{max-width:720px;font-size:clamp(16px,2.2vw,21px);line-height:1.72;color:#ecf3e9;margin:0 0 30px}
+.scope{margin:0 0 14px;color:#b9dbca;font-size:.82rem}
+.hero figure{margin:0;border-top:1px solid #80bca172;padding-top:20px}
+.hero figcaption{color:#c1dcd0;font-size:.86rem;margin-top:13px}
+.flow{list-style:none;padding:0;margin:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:25px}
+.flow li{position:relative;min-width:0;padding:11px 12px;background:#24453e;border:1px solid #538272;border-radius:4px}
+.flow li:not(:last-child)::after{content:"→";position:absolute;right:-20px;top:50%;transform:translateY(-50%);color:#afe3cd}
+.flow b,.flow small{display:block}
+.flow small{color:#c6e0d4;font-size:.78rem;line-height:1.48}
+.nav{background:#efeee4;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+.nav-inner{display:flex;flex-wrap:wrap;gap:4px 19px;padding:10px var(--edge);font-size:.83rem}
+.nav a{text-decoration:none;white-space:nowrap;padding:2px 0}
+.nav a:hover{text-decoration:underline}
+.page{padding:0 var(--edge) 62px}
+article{max-width:875px;margin:auto}
+section{padding:clamp(31px,5vw,64px) 0;border-bottom:1px solid var(--line)}
+h2{font:700 clamp(25px,4.6vw,43px)/1.25 var(--serif);letter-spacing:-.035em;margin:0 0 19px}
+h3{font-size:1.08rem;line-height:1.55;margin:26px 0 6px}
+p{margin:0 0 15px}
+p:last-child{margin-bottom:0}
+code,.mono{font-family:var(--mono);font-size:.92em}
+code{background:#e9eee3;padding:1px 4px;border-radius:3px}
+.source{font-size:.86rem;color:var(--muted);line-height:1.7;margin-top:16px}
+.source a{display:inline-block;margin-right:9px}
+figure.lab{margin:25px 0 24px;border:1px solid var(--line);border-top:4px solid var(--green);background:var(--white);padding:clamp(13px,3.5vw,27px);border-radius:4px}
+.lab-head{font:700 clamp(18px,2.7vw,24px)/1.36 var(--serif);margin:0 0 5px}
+.lab-caption{font-size:.85rem;color:var(--muted);margin:0 0 14px;line-height:1.55}
+fieldset{border:0;margin:0 0 13px;padding:0;min-width:0}
+legend{padding:0;margin-bottom:7px;font-size:.83rem;color:var(--muted);font-weight:bold}
+.options{display:flex;flex-wrap:wrap;gap:6px}
+.options label{position:relative;display:inline-flex;align-items:center;gap:5px;min-height:44px;line-height:1.25;border:1px solid #9bae9f;padding:8px 11px;border-radius:4px;font-size:.85rem;background:var(--white);cursor:pointer}
+.options label:has(input:checked){background:var(--dark);color:#fff;border-color:var(--dark)}
+input[type=radio]{margin:0;accent-color:#2b7760;width:15px;height:15px;flex:none}
+.ranks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:10px 0}
+.card{border:1px solid var(--line);padding:10px 12px;border-radius:3px;font-size:.91rem;line-height:1.55;min-width:0}
+.card b{display:block;margin-bottom:4px}
+.card.tinted{background:var(--mint)}
+.card.warm{background:var(--gold)}
+.readout{font-size:.93rem;line-height:1.6;background:var(--mint);border-left:3px solid var(--green);margin-top:10px;padding:9px 12px}
+.row-label{font-size:.83rem;color:var(--muted);font-weight:bold;margin:10px 0 5px}
+.tokens,.packs{display:grid;gap:4px;list-style:none;padding:0;margin:0}
+.tokens{grid-template-columns:repeat(10,minmax(0,1fr))}
+.packs{grid-template-columns:repeat(5,minmax(0,1fr))}
+.cell{text-align:center;padding:6px 0;border:1px solid var(--line);border-radius:3px;font:13px/1.4 var(--mono);min-width:0}
+.cell small{display:block;font-family:var(--sans);line-height:1.25}
+.cell.on{background:var(--mint);border-color:#85b3a1}
+.cell.current{background:var(--dark);color:white;border-color:var(--dark)}
+.cell.future{color:var(--muted);border-style:dashed}
+.cell.selected{background:var(--gold);border-color:#ae8145}
+.cell.page-start{border-left:3px solid var(--green)}
+.meta-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:12px}
+.meta-grid .card{font-family:var(--mono)}
+.meta-grid .card b{font:700 .77rem/1.4 var(--sans);color:var(--muted)}
+.formula{background:#edf0e5;padding:11px 14px;border-left:3px solid #a4b5a4;font:15px/1.6 var(--mono);margin:15px 0}
+.compact-table{border-collapse:collapse;width:100%;margin:12px 0;line-height:1.55;font-size:.9rem}
+.compact-table caption{text-align:left;font-weight:bold;margin-bottom:7px}
+.compact-table th,.compact-table td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+.compact-table thead th{background:#e8eee3;color:var(--green)}
+.evidence{margin:0;padding-left:1.2em}
+.evidence li{margin-bottom:7px}
+@media(max-width:730px){.flow{grid-template-columns:1fr;gap:10px}.flow li{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:0 8px;padding:6px 9px}.flow li:not(:last-child)::after{content:"↓";right:8px;top:auto;bottom:-14px;transform:none;z-index:1;font-size:.73rem}.flow small{text-align:right}.hero::before{inset:0 0 0 35%}.nav-inner{column-gap:12px}}
+@media(max-width:440px){.hero h1{font-size:clamp(33px,9.5vw,41px)}.title-start,.title-end{display:block;white-space:nowrap}.title-start,.title-end{font-size:.91em}body{font-size:16px;line-height:1.82}.nav-inner{padding-top:6px;padding-bottom:6px;gap:2px 11px}.ranks{grid-template-columns:1fr}.meta-grid .card{padding:7px 5px;font-size:.85rem}.cell{font-size:11px}.cell small{font-size:10px}.cell.page-start{border-left-width:2px}.compact-table th,.compact-table td{padding:6px}.tokens,.packs{gap:3px}}
+@media(min-width:370px) and (max-width:440px){#ca-row{gap:4px}fieldset:has(input[name=position]) .options{gap:4px}fieldset:has(input[name=position]) label{flex:1;justify-content:center;padding-inline:4px;white-space:nowrap}}
+@media print{.hero{background:white;color:var(--ink);padding:0}.hero h1 span,.hero .lead,.hero .scope,.hero figcaption,.flow small{color:var(--ink)}.flow li{background:white}.hero::before,.nav,.skip{display:none}.page{padding:0}figure.lab{break-inside:avoid}}
+.library-map{scroll-margin-top:8px}
+.map-flow{list-style:none;padding:0;margin:0;display:grid;gap:20px}
+.map-flow li,.map-decision,.map-join{position:relative;min-width:0;padding:10px 13px;border:1px solid var(--line);border-radius:3px;background:#edf0e5;font-size:.87rem;line-height:1.65}
+.library-map strong,.library-map span{display:block}
+.map-flow li:not(:last-child)::after,.map-decision::before{content:"↓";position:absolute;left:50%;bottom:-21px;color:var(--green);line-height:19px;font-size:17px}
+.map-decision::before{top:-23px;bottom:auto}
+.map-decision{margin:24px 0 10px;background:var(--dark);color:var(--white)}
+.map-decision code{color:var(--ink)}
+.map-branches{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.map-branch{padding:10px;border:1px solid var(--line);border-radius:4px;background:var(--mint);min-width:0}
+.map-branch.staged{background:var(--gold)}
+.map-branch>strong{font-size:.89rem;line-height:1.5;margin-bottom:8px}
+.map-branch .map-flow li{background:var(--white)}
+.map-join{margin-top:10px;background:var(--mint)}
+@media(max-width:650px){.map-branches{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<a class="skip" href="#article">跳到正文</a>
+<header class="hero">
+  <div class="hero-inner">
+    <p class="scope">DeepSeek-V4.1-Flash · DeepInfer 2026 年 11 月性能更新</p>
+    <h1><span class="brand">DeepInfer</span><span class="title-start">在 Ascend 950 上</span><span class="title-end">怎样算出一个 token</span></h1>
+    <p class="lead">一轮 decode 的新 token 很少，注意力还要读历史 KV，MoE 还要等远端专家。跟着请求 A 的位置 9，看昇腾 950 如何让 Vector 整理数据、Cube 连续做矩阵乘，并把跨卡通信和专家计算接起来。</p>
+    <figure aria-labelledby="flow-caption">
+      <ol class="flow">
+        <li><b>组批与位置</b><small>CPU → NPU · token、页表</small></li>
+        <li><b>Q 与 KV</b><small>投影、量化、分页写入</small></li>
+        <li><b>稀疏注意力</b><small>DeepSelect → FlashMLA → Wv/Wo</small></li>
+        <li><b>路由与专家</b><small>Mega Gate → Mega MoE</small></li>
+        <li><b>采样与回环</b><small>词表 logits → 下一个 token</small></li>
+      </ol>
+      <figcaption id="flow-caption">离线生成数据流。Q 与 KV、注意力和 MoE 在模型层中反复执行。请求 A 的长度、页号与路由权重均为教学示例。</figcaption>
+    </figure>
+  </div>
+</header>
+<nav class="nav" aria-label="文章目录"><div class="nav-inner">
+  <a href="#schedule">入口</a><a href="#library-map">四库调用图</a><a href="#attention">注意力</a><a href="#experts">MoE 并行</a><a href="#sample">生成回环</a><a href="#evidence">证据</a>
+</div></nav>
+<main class="page" id="article"><article>
+<section id="schedule">
+  <h2>从离线请求到昇腾上的一行输入</h2>
+  <p><code>LLM.generate</code> 把请求送给引擎。C++ 调度器按步型、token 预算和 KV 块余量选序列。普通引擎在 Attention DP 组内投票决定本步做 prefill 还是 decode。到 ALL 检查点时各方都想做 prefill 才尝试，到 ANY 检查点时一方想做就可以尝试。若实际没有序列排进 prefill，第二轮投票退回 decode。有工作的 rank 进入 prefill 时，同组空闲 rank 用占位任务保持步型一致。</p>
+  <p>A 的 prompt 占位置 0–5，一轮 prefill 的新 query 行数和上下文长度是 <code>q=6, k=6</code>。最后一行预测位置 6 的 token，供下一轮使用。这里用普通单 token decode 推进到位置 9，当步 <code>q=1, k=10</code>。Worker 将同批各请求的 query 行打包，输入元数据记录 A 的位置、可见长度、页表和写槽位。按公开模型配置，A 在模型中的单行 hidden state 有 5120 个通道。后文用 <code>T</code> 表示本轮打包的行数，算例只追踪 A 的那一行。</p>
+  <p>Ascend 构建会安装 DeepGEMM-Ascend 和 DeepEP-Ascend，FlashMLA 与 DeepSelect 则编译各自的昇腾后端。引擎里的 <code>torch.cuda</code> 风格 stream 和图接口由 <code>torch_npu</code> 映射到 NPU。把后端看成两类执行单元更容易顺着数据追下去。Cube（AIC）承担矩阵乘，Vector（AIV）承担这条路径上的量化、RoPE、softmax 与规约等工作。算子融合能让两个单元通过片上缓冲和核间同步交接数据，减少把中间张量写回 HBM 再读出的次数。</p>
+  <p class="source"><a href="https://github.com/deepseek-ai/DeepInfer/blob/main/examples/offline_inference.py">离线入口</a><a href="https://github.com/deepseek-ai/DeepInfer/blob/main/csrc/engine/scheduler.hpp">调度器</a><a href="https://github.com/deepseek-ai/DeepInfer/blob/main/scripts/build_vendor.sh">Ascend 构建分支</a><a href="https://github.com/deepseek-ai/DeepInfer/blob/main/deepinfer/platform.py">NPU 适配</a></p>
+  <figure class="lab library-map" id="library-map" aria-labelledby="library-map-title">
+    <figcaption id="library-map-title" class="lab-head">调用图 · Ascend 上四个库怎样传递 A 的位置 9</figcaption>
+    <p class="lab-caption">沿一条 64 头稀疏 decode 路径从上往下读。T 是打包的 query 行数，图中跟踪其中的 A，单行形状取 T=1。P 是原始页容量，N 是物理页数。槽位沿用前文教学页表，模型宽度与精度取自实际路径。</p>
+    <ol class="map-flow" aria-label="注意力和投影调用">
+      <li><strong>DeepInfer · 生成两路输入</strong>
+        <span>5120 维 hidden state 经过投影后，主 Q 为 <code>[T,64,512] BF16</code>。Indexer Q 有 <code>[T,32,128]</code> 个逻辑值，量化为 FP4，供下一站打分。主 Q 和主 KV 保留给 FlashMLA。</span>
+      </li>
+      <li><strong>DeepGEMM-Ascend · paged MQA</strong>
+        <span>接收 FP4 indexer Q <code>[T,1,32,64] 字节</code>、打包 scale <code>[T,1,32,2] int16</code>、BF16 head 权重 <code>[T,32]</code>，以及 indexer K 页 <code>[N,P/2,1,68] uint8</code>。页表和可见长度 <code>[T,1] int32</code> 决定读哪些记录。输出候选分数 <code>[T,Lmax] BF16</code>，其中 Lmax 是配置的候选列宽。</span>
+      </li>
+      <li><strong>DeepSelect → DeepInfer 页表换算</strong>
+        <span>接收 BF16 分数和有效终点 <code>[T] int32</code>，输出 <code>[T,K] int32</code> 逻辑索引。教学 Top-K 的 <code>[1,4]</code> 由 DeepInfer 原地映射为压缩槽位 <code>[21,44]</code>。真实稀疏层取 K=512。</span>
+      </li>
+      <li><strong>FlashMLA · 融合稀疏 decode</strong>
+        <span>接收主 Q <code>[T,64,512] BF16</code>、SWA 槽位 <code>[T,128] int32</code> 和压缩槽位 <code>[T,K] int32</code>。SWA 缓存是 <code>[状态槽数,环容量,1,528] uint8</code>（FP8 + scale），主压缩页是 <code>[N,P/2,1,288] uint8</code>（FP4 + scale）。输出 context <code>[T,8,4096] FP8</code>、scale <code>[T,8,64] int16</code> 和 LSE <code>[T,64] FP32</code>。Wv 消费前两项。</span>
+      </li>
+      <li><strong>DeepGEMM-Ascend · Wv → Wo</strong>
+        <span>Wv 的 FP8 einsum 将每组 <code>4096 → 1024</code>，输出展平为 <code>[T,8192] FP8</code> 与 <code>[T,128] int16</code> scale。Wo 消费这一对张量，输出 <code>[T,5120] BF16</code>，经 mHC 与归一化送入 MoE 的输入准备。</span>
+      </li>
+    </ol>
+    <div class="map-decision">
+      <strong>DeepInfer · 按 MoE 精度组合选择分支</strong>
+      <span>分叉在 <code>DeepseekMoE.forward</code> 进入专家计算前。两侧都调用 Mega Gate，输入 <code>[T,5120] BF16</code>，输出物理专家编号 <code>[T,6] int64</code> 和路由权重 <code>[T,6] FP32</code>。共享专家另行计入。</span>
+    </div>
+    <div class="map-branches" role="group" aria-label="MoE 的两条执行路径">
+      <div class="map-branch">
+        <strong>↓ FP8 × FP4 · Mega MoE 主线</strong>
+        <ol class="map-flow" aria-label="Mega MoE 主线">
+          <li><strong>DeepGEMM-Ascend · 对称缓冲</strong><span>FP8 激活 <code>[T,5120]</code>，int16 scale <code>[T,80]</code>。Mega Gate 将路由编号和权重直接写入该缓冲。</span></li>
+          <li><strong>DeepGEMM-Ascend · 融合 kernel</strong><span>图 3 的远端 E3 在 rank 1 处理 A。UBMEM 收发、两次专家矩阵乘、SwiGLU 与回源规约都在该 kernel 内。每个路由专家的逻辑 FP4 权重为 <code>[4608,5120]</code> 与 <code>[5120,2304]</code>，分别随附 scale。SwiGLU 后以 2304 维 FP8 激活接第二次乘法。</span></li>
+        </ol>
+      </div>
+      <div class="map-branch staged">
+        <strong>↓ 其他受支持精度 · 分段 EP</strong>
+        <ol class="map-flow" aria-label="DeepEP 分段路径">
+          <li><strong>DeepEP-Ascend · dispatch</strong><span>接收 <code>[T,5120]</code> 激活与路由。若沿用图 3 的路由示意，A 的远端副本发往 rank 1 的 E3。FP8 激活随 scale 发送，BF16 激活直接发送。输出按本地专家展开的 <code>[M,5120]</code> 接收行、路由权重与 handle。M 取接收缓冲的行数，有效专家区间由 handle 指明。</span></li>
+          <li><strong>DeepGEMM-Ascend → DeepEP-Ascend</strong><span>Grouped GEMM 输出 <code>[M,4608] BF16</code>。SwiGLU 给出 <code>[M,2304]</code>，FP8 分支再量化并附 scale。第二次 GEMM 输出 <code>[M,5120] BF16</code>。Combine 接收结果、handle 和共享专家输出，按源 token 行规约。</span></li>
+        </ol>
+      </div>
+    </div>
+    <div class="map-join"><strong>↓ 汇合到源 rank 0</strong><span>A 回到原 token 行。两条路径在引擎侧都交付 <code>[T,5120] BF16</code> 给下一子层。</span></div>
+  </figure>
+</section>
+<section id="attention">
+  <h2>注意力怎样在 Vector 和 Cube 之间交接</h2>
+  <p>选一层带本地 indexer、压缩比为 2 的 CSA2 源层。输入先经过 mHC 的残差混合与归一化。正常路径把同一行投影出低秩 Q 和 SWA KV。Q 经归一化及第二次投影，主 query 整形成 BF16 <code>[T, 64, 512]</code>。SWA KV 转换后写进窗口缓存。压缩分支另外积累信息，每凑齐一组才写压缩 KV。位置 8 与 9 都落在新页，只有位置 9 使新压缩组可见。</p>
+  <h3>DeepGEMM 与 DeepSelect 怎样选出候选</h3>
+  <p>Indexer 用自己的 FP4 Q 和 FP4 K 打分，有 32 个 query 头，每头 128 维。DeepGEMM-Ascend 的 paged MQA 路径接收量化 Q、页式 indexer K、页表、每行可见长度和调度元数据。它按头做 QK 点积、ReLU 和加权求和，交出 BF16 分数矩阵。这里跟踪一个不受上游候选块限制的源层。该调用保留兼容的 indexer 页布局，一页内先放数据，再放 scale。带候选块的层可走另一条 paged sparse MQA 路径，减少打分范围。</p>
+  <p>DeepSelect 的输入是这张分数矩阵和每行的有效终点。Ascend BF16 路径用两轮字节直方图定位第 K 名的阈值，再收集入选索引，省去对整行排出名次的工作。引擎只取 <code>[T, K]</code> 的 int32 逻辑编号并要求按编号排列，短行补 <code>-1</code>。随后引擎按页表换算主 KV 的物理槽位。DeepSelect 也在采样阶段复用来挑词表候选，那里选的是词 ID。</p>
+  <figure class="lab" aria-labelledby="cache-title">
+    <figcaption id="cache-title" class="lab-head">图 1 · 从可见位置到 KV 槽位</figcaption>
+    <p class="lab-caption">教学示例。窗口 W=4，压缩比 r=2，Top-K=2。每页含 8 个原始位置或 4 条压缩记录，页表为 [5, 11]。固定分数用于演示跨组和跨页。</p>
+    <fieldset><legend>切换当前 decode 位置</legend><div class="options">
+      <label><input type="radio" name="position" value="6" checked>位置 6</label>
+      <label><input type="radio" name="position" value="7">位置 7</label>
+      <label><input type="radio" name="position" value="8">位置 8</label>
+      <label><input type="radio" name="position" value="9">位置 9</label>
+    </div></fieldset>
+    <div class="row-label">SWA · 原始位置</div>
+    <ol class="tokens" id="swa-row" aria-label="SWA 窗口"></ol>
+    <div class="row-label">压缩分支 · 逻辑组编号与教学分数</div>
+    <ol class="packs" id="ca-row" aria-label="压缩候选与 Top-K"></ol>
+    <div class="meta-grid">
+      <div class="card"><b>可见压缩条数</b><span id="visible-count">3</span></div>
+      <div class="card"><b>本步压缩写槽位</b><span id="write-slot">−1</span></div>
+      <div class="card"><b>Top-K 读槽位</b><span id="read-slots">[21, 22]</span></div>
+    </div>
+    <div class="readout" id="cache-result" role="status">窗口 [3, 4, 5, 6]，压缩入选组 [1, 2]。</div>
+    <noscript><p>位置 6、7、8、9 的 Top-K 槽位依次为 [21, 22]、[21, 23]、[21, 23]、[21, 44]。</p></noscript>
+  </figure>
+  <div class="formula" aria-label="压缩槽位公式">可见条数 = ⌊(p + 1) / r⌋<br>压缩页容量 C = P / r<br>slot(j) = block_table[⌊j / C⌋] × C + j mod C</div>
+  <p>到位置 9，逻辑组 4 的槽位为 <code>11×4+0=44</code>，分数 0.95 进入前二。按逻辑索引排序，Top-K 变成 <code>[1, 4]</code>，FlashMLA 根据物理索引读 <code>[21, 44]</code>。它还从独立的 SWA 环形缓存取位置 6–9。两路的槽位不能混用。SWA 每条记录是 512 B FP8 加 16 B UE8M0 scale。主压缩 FP4 KV 每条是 256 B 数据加 32 B E4M3 scale。Indexer 的 FP4 K 每条是 64 B 数据加 4 B UE8M0 scale，只用于给候选打分。对齐和页尾余量另计。</p>
+  <h3>FlashMLA 用同一个 softmax 合并两路 KV</h3>
+  <p>FlashMLA 收到的是主 query 与两套槽位。A 的主 query 为 <code>[64, 512]</code>，64 个头共享同一组 KV 记录，每个头独立算分数。位置 9 的 SWA 槽位指向原始位置 6–9，另一套槽位指向物理地址 21 和 44。两套槽位分别在各自缓存中 gather，然后进入同一条注意力归约。FlashMLA 用主 query 重新做 <code>QKᵀ</code>，前面的 indexer 分数只决定哪些记录入选。</p>
+  <p>对某一头，记经过缩放的注意力分数为 <code>sᵢ</code>，value 的一个通道是 <code>vᵢ</code>。每读完一块，维护基准 <code>m</code>、指数和 <code>ℓ</code> 与加权和 <code>U</code>。新块提高基准时，旧的 <code>ℓ</code> 和 <code>U</code> 同乘 <code>exp(m旧 − m新)</code>，再加上新块在新基准下的贡献。缓存中的 FP8/FP4 记录先反量化，教程里的这三个量用实数演算。完整计算对每头的 512 个 value 通道都维护分子。</p>
+  <div class="formula" aria-label="在线 softmax 更新公式">a = exp(m旧 − m新)，wᵢ = exp(sᵢ − m新)<br>ℓ新 = a × ℓ旧 + Σ wᵢ<br>U新 = a × U旧 + Σ (wᵢ × vᵢ)<br>输出 = U新 / ℓ新</div>
+  <p>图中让 SWA 的四条记录拥有未归一化权重 <code>exp(s)=[1,2,1,2]</code>，value 为 <code>[1,2,3,4]</code>。压缩槽位 21、44 的权重是 <code>[4,8]</code>，value 为 <code>[5,6]</code>。合并时，新基准从 <code>ln 2</code> 升到 <code>ln 8</code>，旧状态乘 <code>1/4</code>。两块相加得 <code>ℓ=2.25</code>、<code>U=10.5</code>，最后是 <code>14/3</code>。如果这一头的模型 sink logit 为 <code>ln 2</code>，分母加 <code>2/8=0.25</code>，分子不加 value，输出变成 <code>4.2</code>。这里的主注意力权重是手算用的合成值，与图 1 的 indexer 分数属于不同计算。</p>
+  <p>DeepInfer 的稀疏 decode 包装层在收到融合参数时调用 <code>fused_norm_rope_attn_rope_cast.decode</code>。当前这类 64 头稀疏层满足选择条件。融合参数缺席时，包装层走 <code>flash_mla_with_kvcache</code>，返回 BF16 context。Prefill 的包装层接收已经在连续工作区排好的 BF16 KV 和工作区索引，按同一融合条件选择融合 prefill 或 BF16 稀疏前向。实际模型窗口为 128，稀疏 indexer 的 Top-K 为 512。图 1 的窗口 4 和 Top-K 2 只用于 手算。</p>
+  <h3>昇腾 kernel 如何把 tile 接起来</h3>
+  <p>Ascend 的融合 decode 把打包后的每行 query 当成一个 job。固定快照的 KV tile 宽度为 64，图里的四条 SWA 和两条压缩记录只是把有效数据缩小展示。真实 kernel 允许尾块填充并屏蔽无效槽位，先处理主缓存，再从额外缓存取压缩记录。两套数据的低精度格式不同，但接到 Cube 前都整理成 BF16。</p>
+  <table class="compact-table">
+    <caption>一个有效 KV tile 在 Ascend 950 上的交接</caption>
+    <thead><tr><th scope="col">执行位置</th><th scope="col">读入、计算与交付</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">Vector 与搬运</th><td>按槽位从全局内存 gather KV 到 UB。Vector 解包并反量化，再把普通行排布转换为 Cube 的 NZ 分块布局，搬入 Cube L1。</td></tr>
+      <tr><th scope="row">Cube · QK</th><td>读旋转后的 Q 与当前 KV tile，算各头的分数块。FixPipe 把分数交给 Vector。</td></tr>
+      <tr><th scope="row">Vector · softmax</th><td>应用比例和有效槽位掩码，维护每头的基准与指数和，并将当前块的 BF16 指数权重送回 Cube。</td></tr>
+      <tr><th scope="row">Cube · PV</th><td>把权重乘以 value tile。Vector 处理基准变化及跨片段的输出累加，末尾统一归一化。</td></tr>
+    </tbody>
+  </table>
+  <p>一组 Cube 配两组 Vector，分担 KV 搬运、反量化和 softmax。多套缓冲用核间标志交接，使后一个 tile 的 QK 能与前一个 tile 的 PV 交错。实现还会在稳定范围内沿用旧基准，避免频繁回收并重缩放 Cube 的累加结果。图 2 每逢最大值升高就重标定，便于复算。融合尾部直接做输出逆 RoPE 和每 32 通道的 FP8 转换，随后 Wv 读量化值和 scale。内核因而无需落下完整的分数矩阵，低精度 KV 也能减少 gather 搬运量。长序列下，最终能省多少仍受候选数、页访问、Vector 供数和流水填充影响。</p>
+  <figure class="lab" aria-labelledby="projection-title">
+    <figcaption id="projection-title" class="lab-head">图 2 · 从两块 KV 到 FP8 输出</figcaption>
+    <p class="lab-caption">教学示例。位置 9 的同一头先合并 SWA 与压缩 KV，再查看整条 token 行交给投影的形状和有效载荷。</p>
+    <fieldset><legend>查看哪一步的中间结果</legend><div class="options">
+      <label><input type="radio" name="projection" value="swa" checked>只算 SWA</label>
+      <label><input type="radio" name="projection" value="packed">合入压缩 KV</label>
+      <label><input type="radio" name="projection" value="sink">加入 sink</label>
+      <label><input type="radio" name="projection" value="mla">FP8 context</label>
+      <label><input type="radio" name="projection" value="wv">Wv 输出</label>
+      <label><input type="radio" name="projection" value="wo">Wo 输出</label>
+    </div></fieldset>
+    <div class="meta-grid">
+      <div class="card"><b id="proj-label-a">基准 m</b><span id="proj-data">ln 2</span></div>
+      <div class="card"><b id="proj-label-b">指数和 ℓ</b><span id="proj-scale">3</span></div>
+      <div class="card"><b id="proj-label-c">加权和 U</b><span id="proj-bytes">8</span></div>
+    </div>
+    <div class="readout" id="proj-result" role="status">先处理位置 6–9 的 SWA 记录，分子和分母还会接着更新。</div>
+    <noscript><p>只算 SWA 时，基准为 ln 2、指数和为 3、加权和为 8。合入压缩 KV 后得到 10.5 / 2.25。加入教学 sink 后得到 10.5 / 2.5。</p></noscript>
+  </figure>
+  <h3>DeepGEMM-Ascend 消费 FlashMLA 的 FP8 输出</h3>
+  <p>FlashMLA 输出 <code>[T, 8, 4096]</code> FP8 context，scale 是 <code>[T, 8, 64]</code> 的 int16。每组的 4096 来自 8 个头 × 512 维。DeepGEMM-Ascend 的 <code>fp8_einsum</code> 把 Wv 做成 8 组批矩阵乘，每组从 4096 投影到 1024。在量化粒度为 32 且无需输出裁剪时，epilogue 直接输出 FP8 和 scale，展平为 <code>[T, 8192]</code> 后送给 Wo。对 A 的一行，Wv 写出 8192 B 数据与 256 B scale，共 8448 B。若 Wv 输出 BF16，则中间张量是 16,384 B，还需由 FP8 的 Wo 路径量化。Wo 把 8192 通道投回 5120 通道，结果交给下一处 mHC。</p>
+  <p>开源离线示例默认启用 batch-invariant。上述路径保留稀疏层的 FlashMLA 融合和满足条件的 FP8 Wv 回写。另有两项实验投影融合，分别覆盖 Q/KV 投影与 Wv/Wo。它们要求关闭 batch-invariant，并通过 decode、形状、权重、算子可用性和核数检查。常规调用路径也完整可用。Prefill 则先把历史 SWA、本轮 SWA 和压缩 KV 组装成连续工作区，用每行的因果边界选择条目。CSA2 的 Reindex 与 Reuse 层还能按层配置共享主 KV、indexer K 或 Top-K，减少重复工作。</p>
+  <p class="source"><a href="https://arxiv.org/abs/2609.19969v1">CSA2 技术报告</a><a href="https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/blob/main/config.json">模型配置</a><a href="https://github.com/deepseek-ai/DeepInfer/blob/main/deepinfer/model_executor/models/v4_modules/index_attn.py">Indexer 路径</a><a href="https://github.com/deepseek-ai/DeepInfer/blob/main/deepinfer/model_executor/models/v4_modules/v41f_projections.py">实验投影门槛</a><a href="https://github.com/deepseek-ai/FlashMLA/blob/main/docs/20260930-ascend-prefill-deep-dive.md">FlashMLA 昇腾流水详解</a><a href="https://github.com/deepseek-ai/FlashMLA/blob/main/csrc/ascend_kernels/prefill/sparse/kernel_body.h">FlashMLA 昇腾 kernel</a><a href="https://github.com/deepseek-ai/DeepSelect">DeepSelect Ascend</a><a href="https://github.com/deepseek-ai/DeepGEMM-Ascend/blob/main/csrc/apis/einsum.hpp">Ascend FP8 einsum</a></p>
+</section>
+<section id="experts">
+  <h2>专家怎么在昇腾上边收边算</h2>
+  <p>从 Wo 回来的 A 仍是一行 5120 维 BF16。对于可融合的子层边界，Mega mHC 把上一个子层的残差回写、本子层的混合与 RMSNorm 放在一次调用中，并可一并产出 FP8 激活。源码检查四路残差配置、对齐以及前一步的混合元数据是否齐备。进入 MoE 时，BF16 行给 Mega Gate，FP8 行和 scale 可以直接写进 Mega MoE 的对称缓冲。这样少一次激活搬运，也让两条消费者拿到各自要的格式。</p>
+  <p>Mega Gate 把 <code>[T, 5120]</code> 与专家权重相乘，并融合评分、选专家和逻辑到物理专家的映射。公开 checkpoint 有 384 个路由专家，每 token 选 6 个，另外有 1 个共享专家。EPLB 用接收负载更新副本映射。Ascend 分支具备通过 SHMEM UDMA 搬迁专家权重的路径。这个搬迁发生在更新专家放置时，普通 token 路由由 Mega MoE 或 DeepEP-Ascend 执行。慢 rank 的队列能否缩短，取决于热度分布和迁移成本。</p>
+  <figure class="lab" aria-labelledby="expert-title">
+    <figcaption id="expert-title" class="lab-head">图 3 · A 的专家贡献如何回到源 rank</figcaption>
+    <p class="lab-caption">教学示例。位置 9 从 rank 0 出发，选中 rank 0 的 E0（权重 0.75）和 rank 1 的 E3（0.25）。两路只展示一个输出通道。</p>
+    <fieldset><legend>切换要查看的计算阶段</legend><div class="options">
+      <label><input type="radio" name="expert" value="dispatch" checked>接收 token</label>
+      <label><input type="radio" name="expert" value="gemm">两次专家 GEMM</label>
+      <label><input type="radio" name="expert" value="combine">回源并规约</label>
+    </div></fieldset>
+    <div id="expert-layout" class="card tinted"><b>对称缓冲</b>FP8 激活一行、scale 与路由信息已就位。</div>
+    <div class="ranks">
+      <div class="card" id="expert-r0"><b>rank 0 · E0</b>本地消费 A 的激活。</div>
+      <div class="card" id="expert-r1"><b>rank 1 · E3</b>读取 A 的远端激活与 scale。</div>
+    </div>
+    <div id="expert-result" class="readout" role="status">两个 rank 读取同一源 token 的 FP8 表示。每个专家使用自己的 FP4 权重。</div>
+  </figure>
+  <p>主线 checkpoint 在 Ascend 走 FP8 激活 × FP4 专家权重的 Mega MoE。decode 显式选择低时延实现。该库要求同组 rank 一致选择此模式，快速元数据布局也对每 rank 行数和每 token 专家去重有约束。kernel 用 UBMEM 对称缓冲收发激活和专家结果。按到达进度组织专家的 M 行块，Cube 用相同形状的不同专家权重做两次 grouped GEMM。每个专家的第一层把 5120 维投到两条 2304 维分支，Vector 做 SwiGLU 和再量化，第二层把 2304 维投回 5120 维。路由权重和共享专家贡献在整个流水中计入，结果以 BF16 回到原 token 行。图中的数值按理想实数算，方便检查回源规则。</p>
+  <h3>DeepEP-Ascend 负责分段 EP 的收发</h3>
+  <p>当 MoE 精度组合选不到 Mega MoE，DeepInfer 才在这里走显式的 <code>EPBuffer.dispatch → grouped GEMM → EPBuffer.combine</code>。Dispatch 接收激活、路由编号和权重。FP8 路径把激活和 scale 一起传到专家所在 rank，接收端把行按本地专家展开，分段边界按 GEMM 对齐。若某专家收到 3 个 token，计算仍需知道这 3 行和下一个专家的对齐起点。DeepGEMM-Ascend 从 handle 的专家前缀计数取得分段，所有专家共享 N/K 形状，按各自的 M 行数计算。两次 GEMM 之间 TileKernels 做 SwiGLU 及对应量化。</p>
+  <p>Combine 用 handle 中的源 token 与展开槽位映射回源行，规约专家输出并加共享专家贡献。这个流程里，DeepEP-Ascend 可以用事件把通信结果交给计算流，并将部分收尾工作推迟到等待点。源码的 Ascend 分段 prefill 会同步确认接收数量，decode 则让设备侧计数供后续使用。对比图 3 的 Mega MoE 主线，那里 UBMEM 收发、两次 GEMM 和规约同在 DeepGEMM-Ascend 的融合 kernel 里，不经过这对 EPBuffer 调用。两条路线都得付出数据传输，能重叠多少取决于专家负载和实际拓扑。</p>
+  <table class="compact-table">
+    <caption>并行策略决定 NPU 上的数据从哪里来</caption>
+    <thead><tr><th scope="col">并行轴</th><th scope="col">执行与开销</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">Attention DP</th><td>各副本用自己的 KV 跑各自请求。负载倾斜会产生空步或尾延迟。</td></tr>
+      <tr><th scope="row">Context Parallel</th><td>Prefill 切同一请求的 query 行，汇集 KV 相关数据。从 rank 顺序恢复逻辑顺序时需要反向索引。</td></tr>
+      <tr><th scope="row">Expert Parallel</th><td>专家权重分散在各 rank，token 按路由发给专家并回到源行。收益取决于矩阵乘聚合能抵掉多少通信和填充。</td></tr>
+    </tbody>
+  </table>
+  <p>若 A 的 6 个 prompt token 走双 rank CP，压缩分组后可切成 <code>[0,1]</code>、<code>[2,3]</code>、<code>[4,5]</code> 和空段。rank 0 取首尾，rank 1 取中间两段。rank 0 的后两行是填充，每 rank 同样预留 4 行。因果注意力通常随位置增加工作量，长输入里把早晚分段配对可以降低单个 rank 的峰值负担。</p>
+  <p class="source"><a href="https://github.com/deepseek-ai/DeepInfer/blob/main/deepinfer/model_executor/models/v4_modules/hc.py">Mega mHC 调用</a><a href="https://github.com/deepseek-ai/DeepInfer/blob/main/deepinfer/model_executor/models/v4_modules/mlp.py">Mega Gate 与 MoE 分支</a><a href="https://github.com/deepseek-ai/DeepGEMM-Ascend">DeepGEMM-Ascend</a><a href="https://github.com/deepseek-ai/DeepEP-Ascend">DeepEP-Ascend</a><a href="https://github.com/deepseek-ai/TileKernels">TileKernels</a><a href="https://github.com/deepseek-ai/DeepInfer/blob/main/deepinfer/model_executor/layers/tilelang_ops/prepare_cp_mirror.py">Mirror CP 排布</a></p>
+</section>
+<section id="sample">
+  <h2>让下一轮 NPU 计算少等一点</h2>
+  <p>A 在位置 9 的最终 hidden state 经过词表投影和目标采样，产出位置 10 的 token。异步调度可在第 N+1 步设备前向发出后，再做第 N 步的 CPU 后处理。两步都有 A 时，worker 根据新旧 batch 的行映射读取设备侧采样输出。Decode 图按查询行数选最小可用的已捕获规格，超出实际需要的行标为占位。复用缓冲和执行图可减少主机逐个下发小算子的开销，此次更新还覆盖了目标采样与验证。填充过多时，额外设备工作会消耗这部分收益。</p>
+  <p>启用 DSpark 后，草稿模型可提出多个后继 token，目标模型按前缀批量验证。启用变长验证时，置信度用于分配打包的验证行数，接受结果参与修正下一步长度。每轮提交更多有效 token 时，才更容易摊薄前向和通信的固定成本。长 prefill 还有另一条路径。开启 CED 的 SWA 有界重放时，decoder 只重放足以恢复窗口状态的后缀，保留长度须覆盖窗口和最大回退长度。主 KV 和 indexer K 仍从所需的完整上下文建立。</p>
+  <p class="source"><a href="https://github.com/deepseek-ai/DeepInfer/blob/main/deepinfer/worker/worker.py">异步 worker</a><a href="https://github.com/deepseek-ai/DeepInfer/blob/main/deepinfer/worker/model_runner.py">图和采样分支</a><a href="https://github.com/deepseek-ai/DeepInfer/blob/main/deepinfer/model_executor/layers/target_sampling.py">目标采样与验证</a></p>
+</section>
+<section id="evidence">
+  <h2>如何读昇腾上的性能证据</h2>
+  <p>页式 KV、CSA2、专家并行和异步 decode 是原有底座。本文以公开的 11 月性能更新及该快照锁定的 Ascend 依赖为准，展开此次接入的昇腾融合注意力、原生 DeepSelect、Mega Gate、Mega mHC 和 FP8 einsum 写回。随后还有一处 NPU 初始化修复。</p>
+  <ul class="evidence">
+    <li><strong>源码可确认。</strong>算子入口、精度与布局、融合门槛和计算后的消费者。FlashMLA 的低精度 KV 存储与内部 BF16 矩阵乘可在同一条路径里同时成立。</li>
+    <li><strong>算例可复核。</strong>分页槽位、跨块 softmax 与 sink、镜像 CP 排布、FP8 交接字节和专家贡献。由这些数字推导的是工作量与必要载荷，端到端耗时还取决于瓶颈。</li>
+    <li><strong>公开的设备测量。</strong>DeepInfer 在 Ascend 950 上分别给出 prefill 的非缓存输入吞吐与时延曲线，以及 decode 的总输出吞吐与单用户速度曲线，两阶段的资源规模不同。DeepGEMM-Ascend 另有固定 GEMM 形状及 EP8 Mega MoE 的独立算子测量。测量边界不同，不能由算子曲线直接推出一次生成的加速比。</li>
+    <li><strong>复核范围。</strong>本文做了源码和 CPU 算例检查。NPU 推理与性能曲线未复跑。</li>
+  </ul>
+  <p class="source"><a href="https://github.com/deepseek-ai/DeepInfer#news">公开更新说明</a><a href="https://github.com/deepseek-ai/DeepInfer#performance-benchmarks">Ascend 950 离线曲线</a><a href="https://github.com/deepseek-ai/DeepGEMM-Ascend#performance">Ascend 算子测量</a></p>
+</section>
+</article></main>
+<script>
+"use strict";
+const get = id => document.getElementById(id);
+const card = (id, title, detail, tone = "") => {
+  const heading = document.createElement("b");
+  heading.textContent = title;
+  get(id).className = "card " + tone;
+  get(id).replaceChildren(heading, document.createTextNode(detail));
+};
+
+const sampleTiles = [[
+  {weight: 1, value: 1}, {weight: 2, value: 2},
+  {weight: 1, value: 3}, {weight: 2, value: 4}
+], [
+  {weight: 4, value: 5}, {weight: 8, value: 6}
+]];
+
+function mergeAttentionTile(state, tile) {
+  const pivot = Math.max(state.pivot, ...tile.map(item => item.weight));
+  const rescale = state.pivot / pivot;
+  return {
+    pivot,
+    denominator: rescale * state.denominator + tile.reduce((sum, item) => sum + item.weight / pivot, 0),
+    numerator: rescale * state.numerator + tile.reduce((sum, item) => sum + item.weight * item.value / pivot, 0)
+  };
+}
+
+const firstTile = mergeAttentionTile({pivot: 0, denominator: 0, numerator: 0}, sampleTiles[0]);
+const bothTiles = mergeAttentionTile(firstTile, sampleTiles[1]);
+const sinkDenominator = bothTiles.denominator + 2 / bothTiles.pivot;
+const sampleStages = {
+  swa: {state: firstTile, detail: "先处理位置 6–9 的 SWA 记录，分子和分母还会接着更新。"},
+  packed: {state: bothTiles, detail: "加入槽位 21、44 后，SWA 的旧分子和分母先乘 1/4。归一化结果是 14/3。"},
+  sink: {state: bothTiles,
+    detail: "sink 为分母加 2/8，新的分母为 " + sinkDenominator + "，输出为 " + bothTiles.numerator / sinkDenominator + "。"}
+};
+const projectionStages = {
+  mla: {shape: "[1, 8, 4096]", scales: "[1, 8, 64]", dataBytes: 8 * 4096, scaleBytes: 8 * 64 * 2,
+    detail: "FlashMLA 输出 FP8 context。每 32 个值一份 scale，Ascend 每个 int16 打包两份 UE8M0。"},
+  wv: {shape: "[1, 8192]", scales: "[1, 128]", dataBytes: 8192, scaleBytes: 128 * 2,
+    detail: "Wv 的 FP8 epilogue 输出激活与 scale。Wo 直接消费这两个张量。"},
+  wo: {shape: "[1, 5120]", scales: "—", dataBytes: 5120 * 2, scaleBytes: 0,
+    detail: "Wo 写出 BF16 hidden state，供下一处 mHC 混合与归一化。"}
+};
+function renderProjection(stage) {
+  const sample = sampleStages[stage];
+  const projection = projectionStages[stage];
+  const labels = sample ? ["基准 m", "指数和 ℓ", "加权和 U"] : ["输出形状", "scale 形状", "数据 + scale"];
+  const values = sample ? ["ln " + sample.state.pivot, sample.state.denominator, sample.state.numerator] :
+    [projection.shape, projection.scales, (projection.dataBytes + projection.scaleBytes).toLocaleString("en-US") + " B"];
+  ["proj-label-a", "proj-label-b", "proj-label-c"].forEach((id, index) => { get(id).textContent = labels[index]; });
+  ["proj-data", "proj-scale", "proj-bytes"].forEach((id, index) => { get(id).textContent = values[index]; });
+  get("proj-result").textContent = (sample || projection).detail;
+}
+
+const scores = [0.40, 0.90, 0.50, 0.80, 0.95];
+const showList = items => "[" + items.join(", ") + "]";
+function renderCache(position) {
+  const p = Number(position);
+  const window = 4, ratio = 2, page = 8, topk = 2;
+  const pageTable = [5, 11];
+  const compressedPage = page / ratio;
+  const visible = Math.floor((p + 1) / ratio);
+  const first = Math.max(0, p - window + 1);
+  const slot = j => pageTable[Math.floor(j / compressedPage)] * compressedPage + j % compressedPage;
+  const candidates = scores.slice(0, visible).map((score, j) => ({score, j}));
+  const chosen = candidates.sort((a, b) => b.score - a.score).slice(0, topk).map(row => row.j).sort((a, b) => a - b);
+
+  get("swa-row").replaceChildren(...Array.from({length: 10}, (_, i) => {
+    const li = document.createElement("li");
+    const state = i === p ? "current" : i > p ? "future" : i >= first ? "on" : "";
+    li.className = "cell " + state;
+    li.textContent = i;
+    li.setAttribute("aria-label", i + (i === p ? " 当前" : i >= first && i < p ? " 可见" : " 窗口外"));
+    return li;
+  }));
+  get("ca-row").replaceChildren(...scores.map((score, j) => {
+    const li = document.createElement("li");
+    const detail = document.createElement("small");
+    const selected = chosen.includes(j);
+    li.className = "cell" + (j >= visible ? " future" : selected ? " selected" : " on")
+      + (j === compressedPage ? " page-start" : "");
+    li.append(document.createTextNode("组 " + j), detail);
+    detail.textContent = j >= visible ? "未完成" : score.toFixed(2) + (selected ? " ✓" : "");
+    return li;
+  }));
+  get("visible-count").textContent = visible;
+  get("write-slot").textContent = (p + 1) % ratio === 0 ? slot(Math.floor(p / ratio)) : "−1";
+  get("read-slots").textContent = showList(chosen.map(slot));
+  const positions = Array.from({length: p - first + 1}, (_, i) => first + i);
+  get("cache-result").textContent = "窗口 " + showList(positions) + "，压缩入选组 " + showList(chosen) + "。"
+    + (p === 8 ? " 原始位置已跨页，压缩组 4 等待位置 9。" : p === 9 ? " 压缩组 4 跨到物理页 11。" : "");
+}
+
+const contribution0 = 0.75 * 4;
+const contribution1 = 0.25 * 8;
+const total = contribution0 + contribution1 + 1;
+const expertStages = {
+  dispatch: {
+    title: "对称缓冲", layout: "源 rank 写入 FP8 激活、scale 与路由。UBMEM 对称缓冲供专家端读取。",
+    local: "本地消费 A 的 FP8 激活。", remote: "读取 A 的远端激活与 scale。",
+    detail: "两个 rank 读取同一源 token 的 FP8 表示。每个专家使用自己的 FP4 权重。"
+  },
+  gemm: {
+    title: "Cube → Vector → Cube", layout: "GEMM 1 输出 2×2304 维，SwiGLU 和量化生成 2304 维的 GEMM 2 输入。",
+    local: "E0 的未加权输出通道为 4。", remote: "E3 的未加权输出通道为 8。",
+    detail: "两次矩阵乘之间，Vector 计算 SwiGLU 并把中间激活转换为 FP8。教学值 4 和 8 用于复核路由加权。"
+  },
+  combine: {
+    title: "源 token 行", layout: "远端专家贡献回到 rank 0，对应 A 的原行。",
+    local: "E0 贡献 0.75 × 4 = " + contribution0,
+    remote: "E3 贡献 0.25 × 8 = " + contribution1,
+    detail: "合入共享专家的 1 后，结果为 " + total + "。源码将合并结果写为 BF16。"
+  }
+};
+function renderExpert(stage) {
+  const step = expertStages[stage];
+  card("expert-layout", step.title, step.layout, "tinted");
+  card("expert-r0", "rank 0 · E0", step.local, stage === "combine" ? "tinted" : "");
+  card("expert-r1", "rank 1 · E3", step.remote, "warm");
+  get("expert-result").textContent = step.detail;
+}
+
+for (const [name, render] of [["position", renderCache], ["projection", renderProjection], ["expert", renderExpert]]) {
+  const field = document.querySelector('input[name="' + name + '"]').closest("fieldset");
+  field.addEventListener("change", event => render(event.target.value));
+  render(field.querySelector(":checked").value);
+}
+</script>
+</body>
+</html>
