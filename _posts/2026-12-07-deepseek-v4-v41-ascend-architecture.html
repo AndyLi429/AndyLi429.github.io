@@ -1,0 +1,221 @@
+---
+layout: false
+title: "DeepSeek V4 与 V4.1：两代架构的昇腾实现"
+date: 2026-12-07 12:57:45 +0800
+categories: [AI, 推理优化]
+tags: [deepseek, ascend, sglang, csa2, kv-cache]
+permalink: /posts/deepseek-v4-v41-ascend-architecture/
+description: "分两篇讲清 DeepSeek V4 的 CSA/HCA、V4.1 的 CED 和 CSA2，以及 KV Cache、SWA 重放、SGLang 昇腾 A3/A5 实现与调优。"
+excerpt: "沿同一条请求，用三张交互图读懂 DeepSeek V4 与 V4.1 的注意力、KV Cache 和昇腾实现。"
+---
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DeepSeek V4 与 V4.1：两代架构的昇腾实现</title>
+<link rel="canonical" href="https://andyli429.github.io/posts/deepseek-v4-v41-ascend-architecture/">
+<meta name="description" content="沿一个请求理解 DeepSeek V4 和 V4.1 的模型、注意力、KV Cache，以及在昇腾 A3、A5 上的实现和调优。">
+<style>
+:root{color-scheme:light;--paper:#f8f6ef;--panel:#fffdf7;--ink:#172720;--muted:#455950;--line:#cbd4c9;--green:#285a47;--pale:#e7efe5;--amber:#faebcc;--rust:#842d20;--mono:ui-monospace,Consolas,monospace}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.8 system-ui,"Microsoft YaHei",sans-serif}header{background:#153a2d;color:#f5f7ef;padding:clamp(3rem,8vw,7rem) max(5vw,calc((100vw - 1060px)/2));border-bottom:6px solid #d1a659}header p{max-width:680px;color:#dce9df;margin:.9rem 0 0}.series{text-transform:uppercase;font:700 .81rem/1.5 var(--mono);letter-spacing:.11em;color:#e4bf79}h1{font-size:clamp(2.15rem,6vw,4.65rem);line-height:1.14;letter-spacing:-.05em;margin:.5rem 0 1rem;text-wrap:balance}main{max-width:1100px;padding:0 clamp(1rem,4vw,2.5rem) 4rem;margin:auto}nav{display:flex;flex-wrap:wrap;gap:.45rem 1.15rem;padding:1.25rem 0;border-bottom:1px solid var(--line)}a{color:var(--green);text-decoration-thickness:.08em;text-underline-offset:.17em}h2{font-size:clamp(1.55rem,4vw,2.55rem);line-height:1.27;letter-spacing:-.035em;margin:0 0 .85rem}h3{font-size:1.12rem;line-height:1.4;margin:1.6rem 0 .4rem}section{padding:2.75rem 0 2.3rem;border-bottom:1px solid var(--line);scroll-margin-top:1rem}p,ul,ol{margin:.65rem 0 1rem}li+li{margin-top:.4rem}strong{font-weight:750}code{font: .92em/1.5 var(--mono);overflow-wrap:anywhere;color:#224c3e}pre{background:var(--pale);border-left:3px solid var(--green);padding:1rem;overflow:auto;margin:1rem 0}pre code{overflow-wrap:normal}.source{font-size:.9rem;color:var(--muted)}.table{overflow:auto;border:1px solid var(--line);margin:1.2rem 0;background:var(--panel)}table{border-collapse:collapse;width:100%;min-width:30rem;font-size:.92rem}th,td{text-align:left;vertical-align:top;border-bottom:1px solid var(--line);padding:.65rem .8rem}thead{background:var(--pale)}tbody tr:last-child td,tbody tr:last-child th{border-bottom:0}caption{text-align:left;padding:.6rem .8rem;font-weight:700}.flow{list-style:none;display:grid;grid-template-columns:repeat(5,1fr);gap:.6rem;padding:0;margin:0}.flow li{margin:0;background:var(--pale);border:1px solid var(--line);border-top:3px solid var(--green);padding:.65rem}.flow strong{display:block}.flow span{display:block;font-size:.88rem}.figure{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:clamp(.8rem,3vw,1.5rem);margin:1.4rem 0}.figure h3{margin:0 0 .55rem}.figure figcaption{margin:.8rem 0 0;color:var(--muted);font-size:.9rem}.controls{display:flex;flex-wrap:wrap;align-items:center;gap:.55rem;margin:.8rem 0}button{font:inherit;font-size:.92rem;color:var(--ink);background:var(--panel);border:1px solid var(--green);border-radius:6px;min-height:44px;padding:.28rem .75rem;cursor:pointer}button[aria-pressed=true]{background:var(--green);color:white}button:focus-visible,a:focus-visible,[tabindex]:focus-visible{outline:3px solid #a6511b;outline-offset:3px}.controls-label{margin-right:.25rem;font-weight:650}.readout{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.55rem}.datum{background:var(--pale);padding:.55rem .7rem;border-radius:5px;overflow-wrap:anywhere}.datum:nth-child(3n+2){background:var(--amber)}.datum small{display:block;color:var(--muted)}.datum b{display:block;font-size:.95rem}.note{border-left:3px solid #af7735;padding:.2rem .8rem;background:var(--amber);margin:1rem 0}.pill{font:700 .75rem/1.5 var(--mono);color:var(--green);letter-spacing:.07em;text-transform:uppercase}.page-tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.55rem;margin:.8rem 0}.tile{border:1px solid var(--line);border-radius:5px;padding:.45rem .7rem;font-size:.88rem;background:var(--panel);overflow-wrap:anywhere}.tile strong{display:block}.tile[data-active]{border:2px solid var(--green);padding:calc(.45rem - 1px) calc(.7rem - 1px);background:var(--pale)}.legend{margin-top:.7rem;font-size:.88rem;color:var(--muted)}.step{margin-bottom:.95rem}.step strong{color:var(--green)}footer{color:var(--muted);font-size:.87rem;margin-top:1.2rem}
+@media(max-width:680px){.flow{grid-template-columns:1fr}.flow span{display:inline}.readout{grid-template-columns:repeat(2,minmax(0,1fr))}section{padding:2rem 0}.datum:nth-child(3n+2){background:var(--pale)}.datum:nth-child(even){background:var(--amber)}}@media(max-width:355px){.readout{grid-template-columns:1fr}}@media print{header{background:white;color:black;padding:1rem 0}header p,.series{color:black}.figure{break-inside:avoid}button{min-height:auto}}
+.subsection{scroll-margin-top:1rem}.steps{padding-inline-start:1.5rem}.steps li{padding-inline-start:.25rem}.subsection>h3{margin-top:2.25rem}.figure figcaption .source{display:block}@media(min-width:681px){.flow li:not(:last-child){position:relative}.flow li:not(:last-child)::after{content:"›";position:absolute;right:-.53rem;top:35%;color:var(--green);font-weight:900;z-index:1}}
+</style>
+</head>
+<body>
+
+<header><div class="series">推理工程笔记 · 模型与运行时</div><h1>DeepSeek V4 与 V4.1<br>两代架构的昇腾实现</h1><p>长上下文请求每生成一个 token，就要决定保留哪些历史、读哪些页、在哪些层重新打分。本文分两篇。上篇从零走完 V4-Flash 的 CSA/HCA，下篇单独走完 V4.1-Flash 的 CED 与 CSA2。两篇都追到 SGLang 在 A3、A5 上实际使用的缓存和算子，并以同一条请求做边界检查。</p></header>
+<main>
+<nav aria-label="文章目录"><a href="#v4">上篇 · DeepSeek V4</a><a href="#v4-npu">V4 昇腾实现</a><a href="#v41">下篇 · DeepSeek V4.1</a><a href="#v41-npu">V4.1 昇腾实现</a><a href="#benchmark">离线验收</a><a href="#sources">资料与验证</a></nav>
+<div class="note"><p><strong>贯穿两篇的请求。</strong> 用单条文本请求，位置从 0 起算，令 <var>L</var> 表示包含当前输入 token 的长度。请求先走到 <var>L</var>=127，再依次检查 128、129 和 132。模型层号也从 0 起算。例子中的小 Top‑K、页号和手算权重都是教学数据。</p></div>
+<section id="v4"><div class="pill">上篇 · DeepSeek V4</div><h2>V4 在每层存自己的历史，用两种压缩粒度控制读取量</h2>
+<h3>1. 模型主干与请求路径</h3>
+<p>V4-Flash 有 43 个文本层、隐藏宽度 4096，官方给出 284B 总参数、每 token 激活约 13B。V4-Pro 同属这一架构，规模为 1.6T / 49B。以下层号、头数和比例按 V4-Flash。它采用 64 个宽度为 512 的 Q 头、一个共享 KV 头和 128 token 的滑动窗口。前两层的压缩比例为 0，后续配置交替出现 C4 与 C128。模型支持至多 1,048,576 个位置。<a href="https://arxiv.org/abs/2606.19348v1">V4 技术报告</a> · <a href="https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash/blob/main/config.json">V4-Flash 配置</a></p>
+<p>每个 Transformer 层依次做注意力与 MoE。mHC 为同一个 token 保留 4 路残差表示。每个子层先把多路表示混成一个输入，再把子层输出送回这些残差流，流之间的混合权重受约束。MoE 根据当前 token 决定专家分工，Flash 有 256 个路由专家、每 token 选 6 个，另有 1 个共享专家。EP 部署下，路由选择进入 dispatch、专家矩阵乘和 combine。MTP 是附加多步预测模块，启用推测解码时还要比较草稿与目标模型的接受情况。<a href="https://arxiv.org/html/2606.19348v1">V4 报告 §§2、3</a></p>
+<figure class="figure" id="v4-flow"><h3>图 A · V4 单层数据流</h3><ol class="flow">
+<li><strong>① 批次输入</strong><span>token、位置、请求行和分配好的槽</span></li>
+<li><strong>② 层内投影</strong><span>mHC 混合，产生主 Q、SWA KV、压缩输入</span></li>
+<li><strong>③ 长程分支</strong><span>C4 压缩后选 Top‑K；C128 压缩后读取可见历史</span></li>
+<li><strong>④ Shared-KV</strong><span>用当前层窗口与长程 KV，完成一组 softmax</span></li>
+<li><strong>⑤ 下一层</strong><span>分组输出投影、残差更新、MoE</span></li>
+</ol><figcaption>这里只画单层。比例 0 的层跳过步骤③；下一层开始时重新生成自己的 Q 和 KV。</figcaption></figure>
+<h3>2. 为什么 C4 和 C128 可以搭配使用</h3>
+<p>普通注意力的每个新 Q 要扫描较长的历史。V4 将历史拆成两部分。<strong>SWA</strong> 让当前 token 看到近处的原始粒度表示。<strong>CSA</strong> 每 4 个位置产出一个压缩条目，再由索引器从可见条目里选出最多 512 个。<strong>HCA</strong> 每 128 个位置产出一个条目，对全部因果可见的压缩条目做注意力。同样是 1,048,576 个 token，理想满组的 C4 候选域有 262,144 条，最终参与主注意力至多 512 条长程记录；C128 候选域有 8,192 条，HCA 要读所有可见条目。这个数量估算描述的是条目，实际耗时还受分页、读带宽和索引计算影响。</p>
+<p><strong>CSA 压缩器。</strong> 先从隐藏状态做内容与门控分数投影。一个 C4 条目结合当前组和前一组的两支投影，分数带组内位置偏置，再沿来源位置做逐通道 softmax 加权。因此组距是 4，稳定区内单条可有 8 个输入位置。以条目 31 为例，两个来源组覆盖 120–123 和 124–127。进入 <var>L</var>=129 时，新 token 128 进入下一组，条目 32 要等到 <var>L</var>=132 才封口。HCA 用不重叠的大组做单支压缩。<a href="https://arxiv.org/html/2606.19348v1">V4 报告 §2.3</a></p>
+<p><strong>索引器与主注意力。</strong> C4 有专用索引 K，查询端产生索引 Q 和各索引头权重。索引器对候选做轻量打分，然后把选中的压缩条目交给主注意力。主注意力再次用主 Q 与共享 KV 计算 logits。窗口与长程集合共用 softmax 分母，sink 也进入分母且没有 V 项。手算示例中，两条有效记录的 logit 都为 0、V 分别为 1 和 3，再加一个 logit 为 0 的 sink，则输出是 (1+3)/(1+1+1)=4/3。稀疏选择和主归一化对应两个阶段，应各自验证。<a href="https://arxiv.org/html/2606.19348v1">Lightning Indexer 与 Shared-KV MQA</a></p>
+<figure id="length-demo" class="figure"><h3>图 1 · V4 的窗口滑动和压缩封口</h3>
+<div class="controls" role="group" aria-label="选择包含当前 token 的序列长度"><span class="controls-label">序列长度 L</span><button type="button" data-length="127" aria-pressed="false">127</button><button type="button" data-length="128" aria-pressed="true">128</button><button type="button" data-length="129" aria-pressed="false">129</button><button type="button" data-length="132" aria-pressed="false">132</button></div>
+<div class="readout" aria-live="polite"><div class="datum"><small>当前 p</small><b data-field="p">127</b></div><div class="datum"><small>SWA 原始位置</small><b data-field="swa">[0, 127]</b></div><div class="datum"><small>V4 · C4 / C128 完整组</small><b data-field="v4">32 / 1</b></div><div class="datum"><small>C4 当前未封口组</small><b data-field="pending">无</b></div><div class="datum"><small>当前位置所在逻辑页 / 页内偏移</small><b data-field="offset">0 / 127</b></div></div>
+<figcaption>教学示例。完整组数为 ⌊L / r⌋，用来检查提交边界。稀疏选择还受有效长度、候选、掩码和 Top‑K 限额约束。这里的逻辑页宽 128 单独选定，窗口长度与页宽是两个参数。</figcaption></figure>
+<h3>3. V4 的 KV Cache 需要保存什么</h3>
+<div class="table" tabindex="0" role="region" aria-label="V4 缓存对象"><table><thead><tr><th scope="col">对象</th><th scope="col">谁写，谁读</th><th scope="col">跨步需要注意什么</th></tr></thead><tbody>
+<tr><th scope="row">SWA KV</th><td>本层 KV 投影写入；本层注意力按窗口读取。</td><td>随位置前进，最旧窗口行可回收。逻辑请求位置经页表寻址，环形或分配后的物理槽可以变化。</td></tr>
+<tr><th scope="row">C4 / C128 主 KV</th><td>压缩器写本层已完成条目；C4 按索引读，C128 按可见长度读。</td><td>前缀命中可复用已完成的组。物理页宽与普通 token 页宽是不同单位。昇腾的 C128 在已核对版本里可独立分配。</td></tr>
+<tr><th scope="row">C4 索引 K / scale</th><td>C4 的索引分支写；Lightning Indexer 读。</td><td>与 C4 主 KV 的压缩条目对应。Top‑K 是当前查询的输出，每个新查询会重新选。</td></tr>
+<tr><th scope="row">压缩状态</th><td>在线压缩器写并延续未满组、滚动输入等状态。</td><td><var>L</var>=129 时虽没有新 C4 条目，token 128 的贡献仍要保留。缺状态时按实际支持的回载或重建路径处理。</td></tr>
+</tbody></table></div>
+<p><strong>前缀命中和迁移。</strong> Radix 以 token 前缀为键。已有匹配后，根据池组件决定设备直接命中、host 回载还是需要重建。V4 的昇腾 HiCache 为 SWA、主 KV 和 C4 索引数据建立对应池与层映射。C128 的长程页和 C128 在线压缩状态有不同生命期，核对版本中的 C128 状态没有注册进这套 host pool。排查 <var>L</var>=129 接 <var>L</var>=132 时的误差，要记录命中长度、请求位置、每个池的页表和压缩状态来源，才能区分「错误索引」「缺少尾部状态」与「数据本身有误」。<a href="https://github.com/sgl-project/sglang/blob/main/python/sglang/srt/mem_cache/hybrid_cache/hybrid_pool_assembler.py">HiCache 池组装</a></p>
+
+<div id="v4-npu" class="subsection"><h3>4. 在昇腾上，从批次元数据走到实际内核</h3>
+<ol class="steps">
+<li><strong>调度与写槽。</strong> 请求 ID 先定位 <code>req_to_token</code> 的行，调度结果给出这一步普通 token 的分配槽和 DSV4 的压缩槽。对已有长度 <var>P</var>、本次新增 <var>E</var> 的请求，新增完整组数量是 ⌊(P+E)/r⌋−⌊P/r⌋。例如 <var>P</var>=127、<var>E</var>=5 时，C4 新增 2 条，C128 新增 1 条。chunked prefill 的压缩写槽按 batch 内实际新增条目紧凑排布。把普通请求行号当成压缩结果行号，会写到错的槽。</li>
+<li><strong>压缩器。</strong> 后端把层输入展成 <code>[T,Dmodel]</code>。运行态元数据提供每个请求的长度、位置和状态块表，算子读内容/门控权重与既有压缩状态，输出已完成的压缩向量。后处理负责把结果转成缓存消费者要求的格式，再按 C4/C128 槽写入。</li>
+<li><strong>C4 索引与注意力。</strong> C4 索引分支写入索引 K 和 scale，索引器读取当前 Q、K 页和有效长度，返回压缩候选。V4 调用中，<code>seqused_k</code> 接收 ⌊L/4⌋，另传 <code>cmp_residual_k = L % 4</code>。这两个值不能同时用原始 token 长度代替。主注意力接收 Q、SWA block table、压缩 block table 和各自长度。C4 额外传形如 <code>[T,1,K]</code> 的稀疏索引；C128 省去该参数，读取完整可见的 C128 历史。模型最后把 <code>[T,H,Dhead]</code> 输出接回分组投影。</li>
+</ol>
+<div class="table" tabindex="0" role="region" aria-label="V4 的 A3 和 A5 内核"><table><thead><tr><th scope="col">V4 路径</th><th scope="col">A3</th><th scope="col">A5</th></tr></thead><tbody>
+<tr><th scope="row">窗口和主 KV</th><td>BF16 存储，传给 Sparse Flash MLA。</td><td>打包 FP8 主 KV 路径，使用 Mixed Quant Sparse Flash MLA；具体行格式随 KV writer 和 reader 协商。</td></tr>
+<tr><th scope="row">C4 索引 K</th><td>INT8 payload 与 FP16 scale 分开存放。</td><td>FP8 payload 与 FP32 scale 分开存放。</td></tr>
+<tr><th scope="row">图执行</th><td colspan="2">按实际模式检查 metadata 与算子是否进入 capture。breakable prefill 会把支持的片段录图，并保留必要的 eager 边界。decode 重放刷新长度、块表、写槽与有效行，不能沿用上一次 batch 的尾部。</td></tr>
+</tbody></table></div>
+<p class="source"><a href="https://github.com/sgl-project/sglang/blob/main/python/sglang/srt/layers/attention/attention_registry.py">后端注册</a> · <a href="https://github.com/sgl-project/sglang/blob/main/python/sglang/srt/hardware_backend/npu/attention/ascend_dsv4_backend.py">昇腾前向与压缩元数据</a> · <a href="https://github.com/sgl-project/sglang/blob/main/python/sglang/srt/hardware_backend/npu/dsv4/dsv4_memory_pool.py">KV 页与索引池</a></p>
+<h3>5. V4 上卡后从哪里调优</h3>
+<div class="table" tabindex="0" role="region" aria-label="V4 的调优方法"><table><thead><tr><th scope="col">观察到的现象</th><th scope="col">先做的对照</th><th scope="col">根据结果调优</th></tr></thead><tbody>
+<tr><th scope="row">C4 随上下文变长而慢</th><td>同一层把索引器时间与主注意力时间拆开。对比实际候选数、Top‑K 数、被选条目触及的物理页数。</td><td>打分重就按有效长度分桶，检查算子是否为 padding 扫描。主注意力重就看同页条目能否一起加载、scale 是否随 tile 连续读。</td></tr>
+<tr><th scope="row">C128 的 decode 拖尾</th><td>固定 Q 行数与精度，只增加历史长度，观察压缩历史读字节数和同一批次不同请求的负载。</td><td>按历史页给任务分块，避免长请求占死单一任务。跨块归并保留局部 max、指数和和加权分子，再用共同最大值重标定。</td></tr>
+<tr><th scope="row">prefill chunk 越小越慢</th><td>统计每 chunk 封口组数、压缩及写 cache 的调用次数、host launch 间隔和 GM 中间读写。</td><td>在相同有效行数下扫 chunk size。短 chunk 中启动占比高时优先复用 metadata，收益稳定后再考虑 fuse 投影、归一化、RoPE 和写缓存。</td></tr>
+<tr><th scope="row">只在跨组时精度变化</th><td>用同一输入比整段与切块 prefill，切点挑 127/128/129 和 131/132。沿 <code>start_pos → 压缩状态 → 写槽 → KV → Top‑K → 输出</code> 找第一处分叉。</td><td>并排记录真实组数、padding 数和页内偏移。量化路径先比反量化后的 KV 与 scale，再判断 attention 是否需要单独修复。</td></tr>
+</tbody></table></div>
+<p><strong>内核切分的起点。</strong> 规则的 QK 和加权矩阵块适合考虑 AIC/Cube。地址和 mask、反量化、在线 max/sum、部分输出搬运可考虑 AIV/Vector。先把 Q、KV tile、scale、双缓冲和归约暂存分别计入 GM/片上资源预算，尤其检查 AIV 的 UB 压力和核间等待。连续规则操作倾向 SIMD；设备和后端有 SIMT 实现时，可按每行独立程度评估不规则索引的分支与访存合并。上述是可复用的设计方法，实际执行单元要通过内核代码和 profiler 核对。</p>
+</div></section>
+
+<section id="v41"><div class="pill">下篇 · DeepSeek V4.1</div><h2>V4.1 先决定哪一层拥有全局历史，再决定哪一层重新检索</h2>
+<h3>1. CED 怎样拆分一次 prefill</h3>
+<p>V4.1-Flash 的技术报告给出 552B 骨干参数、prefill 每 token 激活约 8B、decode 约 16B。下文的具体结构取公开 1017 文本配置。文本部分有 40 层、隐藏宽度 5120、64 个宽度为 512 的 Q 头、1 个共享 KV 头、128 token 窗口。MoE 有 384 个路由专家、每 token 选 6 个，另有 1 个共享专家。配置还包含视觉编码器和 Engram。Engram 由局部 n-gram 决定表地址，取出嵌入再结合当前上下文；它产生独立的 embedding 访问成本，需要和注意力 KV 用量分别记账。<a href="https://arxiv.org/abs/2609.19969v1">V4.1 技术报告</a> · <a href="https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/blob/main/config.json">1017 配置</a></p>
+<p><strong>Causal Encoder-Decoder，简称 CED。</strong> 前半段编码和后半段解码都是因果 Transformer。第 20 层可以从编码侧最后一层的隐藏状态生成给解码段共享的全局 KV。因此，prefill 要为提示中的历史形成全局 KV，但解码段的其他层主要需要准备它们自己的窗口状态。满足尾段模式时，解码段可只把提示尾部走完，缩短走过后半段层的 Q 行数。生成时，新 token 仍走完整前向。对性能分析来说，「解码段」指模型层的位置，「decode」指生成请求的运行阶段。</p>
+<p>V4.1 的单遍 mHC 减少残差中间张量的重复搬运。DSpark 用草稿模块生成多个位置的候选，再由目标模型验证。一步验证可能带来多个真实查询行，也可能拒绝部分候选。统计收益要用最终提交的 token，并记录接受率、验证真实行数和回滚后缓存状态。</p>
+<figure class="figure" id="v41-flow"><h3>图 B · V4.1 的 prefill 和第一步生成</h3><ol class="flow">
+<li><strong>① 编码整段提示</strong><span>产生各层 SWA 和 C2 源层的长程 KV</span></li>
+<li><strong>② 编码边界</strong><span>把编码隐藏状态送给第 20 层的 C1 投影</span></li>
+<li><strong>③ 解码端共享</strong><span>全局 C1 KV 写一次；20 层发布候选块</span></li>
+<li><strong>④ 尾段准备</strong><span>支持时只跑必要尾部；各层准备自己的窗口</span></li>
+<li><strong>⑤ 生成新 token</strong><span>重复层前向，更新状态并产生 logits</span></li>
+</ol><figcaption>图示采用报告的尾段模式。若运行时能力判断回退到 full extend，步骤④处理的行数会增加。</figcaption></figure>
+<h3>2. CSA2 的两个缓存来源和三个运行模式</h3>
+<p><strong>先看存什么。</strong> C2 对相邻的两个 token 做带门控的聚合，形成一个共享主 KV 向量。它取消了 V4 CSA 的重叠与压缩器内的位置偏置。<var>L</var>=129 时，位置 128 暂存在配对状态；下一步位置 129 到来才封口，得到逻辑条目 64。C1 每个 token 直接投影出一条全局 KV，仍然参与跨层共享和稀疏选择。两种比例下索引器 K 都取自主 KV 生成过程中的 latent，主注意力 KV 与索引 K 存入各自的池。</p>
+<p><strong>再看谁写。</strong> 1017 的 C2 源层是 2、8、14，各自服务连续的 6 层。C1 唯一源层是 20。它在本层为每个查询生产最终 Top‑K，并发布候选块。24、28、32、36 层用自己的索引 Q，对同一份索引 K 中的候选区间重打分，再把新的 Top‑K 给后续依赖层。1017 的 37–39 层配置为窗口层。层号、角色和窗口层以部署权重的配置为准。<a href="https://arxiv.org/html/2609.19969v1">CSA2 报告 §2.3</a> · <a href="https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/blob/main/config.json">1017 各层配置</a></p>
+<div class="table" tabindex="0" role="region" aria-label="CSA2 三种角色的生产与消费"><table><thead><tr><th scope="col">运行模式</th><th scope="col">生成什么</th><th scope="col">读取什么</th></tr></thead><tbody>
+<tr><th scope="row">Full</th><td>新建主 KV 与索引 K、计算本层 Top‑K。候选源层另外发布候选块。</td><td>本层主 Q、SWA KV，刚写好的全局条目。</td></tr>
+<tr><th scope="row">Reindex</th><td>计算本层索引 Q 与新的 Top‑K。</td><td>最近 Full 层的主 KV、索引 K。配置指定候选源时，还读候选块。</td></tr>
+<tr><th scope="row">Reuse</th><td>仍生成当前层主 Q、SWA KV 和注意力输出。</td><td>同一全局 KV 来源上最近 Full 或 Reindex 产生的 Top‑K。</td></tr>
+</tbody></table></div>
+<p><strong>两级索引的数字。</strong> 第 20 层用候选块做第一轮筛选。按报告，块分取块内最大索引分，每块 8 个条目，最多留 2048 块。后续 Reindex 每条 query 最多考虑 16,384 个候选位置，再取最多 512 个主 KV 条目。对 1M 的 C1 历史，它缩小的是后续层的索引工作域。第一道筛选在长历史上仍有成本。候选块 ID、条目 ID 和物理 slot 属于三种单位，调试时要打印清楚。</p>
+<figure id="layer-demo" class="figure"><h3>图 2 · 同一查询经过 C1 解码层</h3>
+<div class="controls" role="group" aria-label="选择 V4.1 解码层"><button type="button" data-layer="20" aria-pressed="true">第 20 层</button><button type="button" data-layer="24" aria-pressed="false">第 24 层</button><button type="button" data-layer="25" aria-pressed="false">第 25 层</button></div>
+<div class="readout" aria-live="polite"><div class="datum"><small>工作模式</small><b data-field="mode">Full</b></div><div class="datum"><small>当前层独有</small><b data-field="local">第 20 层 Q、SWA KV</b></div><div class="datum"><small>主 KV / 索引器 K</small><b data-field="kv">第 20 层新建</b></div><div class="datum"><small>候选块</small><b data-field="candidates">第 20 层发布</b></div><div class="datum"><small>Top‑K 来源</small><b data-field="topk">第 20 层新选</b></div><div class="datum"><small>教学选择，K = 2</small><b data-field="selected">[5, 130]</b></div></div>
+<figcaption>层号从 0 起算。用上篇中 L=132 的同一查询，选两条 C1 历史模拟索引器输出。假设候选块覆盖这些条目。真实 checkpoint 的 Top‑K 上限为 512，图中样例没有运行模型打分。</figcaption></figure>
+<h3>3. 一个长程 KV 还在、局部窗口已经被回收的请求</h3>
+<p>假设一条请求命中前缀长度 128，设备或 host 中能查到全局 KV，但本层 SWA 已失效。报告的<strong>编码器 bounded replay</strong> 从命中前缀的尾部重放最多一个窗口，再接新后缀。匹配前缀这部分仅重建 SWA，已命中的全局 KV 继续读取；新后缀同时生成全局 KV 和 SWA。<strong>解码器 bounded replay</strong> 准备提示尾段在解码层的窗口，供第一步生成使用。报告的持久缓存保留全局 KV，短生命期窗口可在 host 内存管理。SGLang 的实际回载池和重放能力应按后端、开关和请求模式核对。<a href="https://arxiv.org/html/2609.19969v1">V4.1 报告 §3.2</a> · <a href="https://github.com/sgl-project/sglang/blob/main/python/sglang/srt/mem_cache/hybrid_cache/hybrid_pool_assembler.py">HiCache 池组装</a></p>
+<p>起点为 <var>s</var> 时，重放内部位置 <var>i</var> 访问的局部位置范围是 [max(s,i−W+1), i]。例如 <var>W</var>=128、<var>s</var>=4，位置 4 在重放中只能读取自身，而完整前向还可访问位置 0–3。逐层依赖进一步传播，因此这套重放得到的是近似状态。量化效果、缓存命中位置以及重放截断最好各做一次开关对照，记录首 token logits、连续生成和长文检索任务的变化。</p>
+<figure id="page-demo" class="figure"><h3>图 3 · 逻辑页相邻，物理页可以跳转</h3>
+<div class="controls" role="group" aria-label="选择跨页边界的位置"><button type="button" data-pos="127" aria-pressed="true">p = 127</button><button type="button" data-pos="128" aria-pressed="false">p = 128</button><button type="button" data-pos="129" aria-pressed="false">p = 129</button></div>
+<div class="page-tiles" aria-hidden="true"><div class="tile" data-pool="swa" data-page="0" data-active><strong>SWA · 逻辑页 0 → 物理页 7</strong>原始位置 0–127</div><div class="tile" data-pool="swa" data-page="1"><strong>SWA · 逻辑页 1 → 物理页 19</strong>原始位置 128–255</div><div class="tile" data-pool="c2" data-page="0" data-active><strong>C2 · 逻辑页 0 → 物理页 31</strong>压缩条目 0–63</div><div class="tile" data-pool="c2" data-page="1"><strong>C2 · 逻辑页 1 → 物理页 45</strong>压缩条目 64–127</div></div><div class="readout" aria-live="polite"><div class="datum"><small>SWA 逻辑页 / 偏移</small><b data-field="swaLog">0 / 127</b></div><div class="datum"><small>SWA 物理页 / flat slot</small><b data-field="swaPhys">7 / 1023</b></div><div class="datum"><small>最新已完成 C2 条目</small><b data-field="item">63</b></div><div class="datum"><small>C2 逻辑页 / 偏移</small><b data-field="c2Log">0 / 63</b></div><div class="datum"><small>C2 物理页 / flat slot</small><b data-field="c2Phys">31 / 2047</b></div><div class="datum"><small>写入情况</small><b data-field="write">提交 C2 条目 63</b></div></div>
+<figcaption>教学页表。SWA 页宽 128、页表 [7,19]。C2 示意页宽 64、页表 [31,45]。两张表各自寻址。具体后端的分页规则可能绑定 full page ID、采用单独页表或使用环形窗口。高亮标出当前 SWA 页和最近完成条目所在的 C2 页。在 p=128 时只有 SWA 换页，p=129 时 C2 才换页。物理 slot = 物理页号 × 本池页宽 + 页内偏移。</figcaption></figure>
+
+<div id="v41-npu" class="subsection"><h3>4. 昇腾怎样组织低比例压缩、稀疏索引和页读取</h3>
+<ol class="steps">
+<li><strong>源层写主 KV。</strong> C1 直接走投影。C2 将二维层输入、<code>start_pos</code>、请求有效长度、状态缓存和状态块表交给压缩入口。A3 与 A5 的 C2 入口不同。返回值经 RMSNorm，后端保留一份加 RoPE 之前的 latent 供索引 K 使用，加过 RoPE 的主 KV 写入比例对应的页池。Reuse 层按源层查缓冲，不重复保存主 KV。</li>
+<li><strong>索引器传递逻辑集合。</strong> 源层生成或重算候选并记录到当前 forward metadata。Reindex 内核读候选块号和块长、当前层索引 Q、源层索引 K，输出当前查询的逻辑 Top‑K。正常 decode 可把索引看成 <code>[B,1,K]</code>。固定宽度 verify 是 <code>[B,W,K]</code>；变长 prefill / verify 要按累积 Q 长度将扁平查询行映射回请求行。</li>
+<li><strong>从索引到主注意力。</strong> A3 BF16 SMLA 接收 SWA / 压缩块表和稀疏索引。A5 FlashMLA 消费物理槽，源层在索引产出时就用压缩页表把逻辑条目改写成 slot。后续 Reuse 读到的是该后端约定的表示。A5 MQSMLA 使用自己的布局契约。主注意力返回每个 Q 头的向量，供当前层输出投影。</li>
+</ol>
+<p>图 3 对应第三步。C2 页宽按教学用的 128/2 得到 64。条目 64 的逻辑页是 1、偏移为 0，经过页表读到物理页 45，slot 为 <code>45×64=2880</code>。算子还要保证该查询行的有效 Top‑K 长度正确。否则即使页表无误，padding 项也可能落到别的请求的历史页。<a href="https://github.com/sgl-project/sglang/blob/main/python/sglang/srt/hardware_backend/npu/attention/ascend_dsv4_backend.py">低比例压缩及索引转换</a></p>
+<div class="table" tabindex="0" role="region" aria-label="V4.1 的 A3 和 A5 实现"><table><thead><tr><th scope="col">V4.1 路径</th><th scope="col">A3</th><th scope="col">A5</th></tr></thead><tbody>
+<tr><th scope="row">主 KV</th><td>SWA、C1/C2 使用 BF16 行。512 维是 1024 B，页视图为 <code>[页数,物理页宽,1,行宽]</code>。</td><td>SWA FP8，C1/C2 可用打包 FP4。FlashMLA 页的单行分别为 528 B 和 288 B，MQSMLA 的 scale 编码由其读写契约决定。</td></tr>
+<tr><th scope="row">索引 K</th><td>BF16 K，对应的低比例索引池没有 scale 负载。</td><td>打包 FP4 K 与对应 block scale；索引 Q 走相应量化输入路径。</td></tr>
+<tr><th scope="row">最终 attention</th><td>BF16 SMLA，按有效行和页表寻址。AICPU 注意力 metadata 在图采集外准备。</td><td>按池布局走 MQSMLA 或 FlashMLA。FlashMLA decode/verify 从分页量化缓存读，prefill 可以先 gather 并反量化，再调变长稀疏实现。</td></tr>
+<tr><th scope="row">图与 padding</th><td>核验版本里 low-ratio prefill capture 被能力检查拦截。BF16 固定形状 scatter 用零页容纳 padding 并清零。</td><td>允许的图路径需匹配源层和消费者的执行模式。部分 MQSMLA writer 用 −1 跳过空写，不能拿 A3 的零页规则直接套用。</td></tr>
+</tbody></table></div>
+<p><strong>算一笔容量账。</strong> A5 FlashMLA 的 SWA 行含 512 B 的 FP8 数据和 16 B 的 scale。C1/C2 行含 256 B 的 FP4 数据和 32 B 的 scale。对 <var>L</var>=132 的教学请求，按 1017 的源层计，3 组 C2 每组 66 行，再加 1 组 C1 的 132 行，合计 330 条全局主 KV 行。假设这些行都在同一个计数域，仅计算实际 payload 和行内 scale，A3 为 <code>330×1024=337,920 B</code>，A5 FlashMLA 为 <code>330×288=95,040 B</code>。这笔账还要加索引 K、SWA、空页、状态和图缓冲，才能估算设备容量。论文的 890 B/token 是它的全局 KV 统计口径，包含同一模型的常驻历史并与 V4-Flash 报告数据对比。PD 传输时还要核对两端的布局标签和每行字节数。<a href="https://arxiv.org/abs/2609.19969v1">报告摘要</a> · <a href="https://github.com/sgl-project/sglang/blob/main/python/sglang/srt/hardware_backend/npu/dsv4/dsv4_memory_pool.py">NPU KV 与 PD 布局</a></p>
+<h3>5. V4.1 该优先量候选、尾段还是带宽</h3>
+<div class="table" tabindex="0" role="region" aria-label="V4.1 调优定位"><table><thead><tr><th scope="col">症状</th><th scope="col">分解观测</th><th scope="col">判断和下一步</th></tr></thead><tbody>
+<tr><th scope="row">prefill 的 CED 收益不稳定</th><td>记录编码段和解码尾段实际处理的 Q 行，检查 cache hit、尾段模式、回退，以及候选表与临时 gather 的时间。</td><td>先用同一提示复算完整与尾段行数，再压测不同 chunk。若回退后行数变多，沿后端能力和尾段触发条件查，比盲调注意力 tile 更直接。</td></tr>
+<tr><th scope="row">长上下文 decode TPOT 变大</th><td>把第 20 层的全域打分、后续 Reindex 的候选内打分、slot 转换和主注意力分开。记录有效候选块、选中 slot 和实际读页数。</td><td>首轮打分重时，检查分块扫描；Reindex 重时，检查空块与尾块；主注意力重时，测页局部性、反量化和 HBM 带宽。每次保留相同的模型候选语义。</td></tr>
+<tr><th scope="row">A5 KV 更小但 kernel 更慢</th><td>比较同一 reader 的 GM 读写、解包反量化中间量、UB 占用、并行度，以及是否误走 gather 路径。</td><td>以 64 条 C2 行为例，打包读取 <code>64×288=18,432 B</code>，展开成 BF16 后是 <code>64×1024=65,536 B</code>。若把全部展开结果写回 GM，又被下一算子重新读入，先评估能否在片上按 tile 消费。</td></tr>
+<tr><th scope="row">只有并发、长短混批才慢</th><td>看每个 attention DP rank 的真实 token、空闲 rank 和 padding；看 EP 慢 rank 的专家 token 数，以及 dispatch/combine 等待。</td><td>分别归因注意力负载不均和 MoE 通信拖尾。候选长度分桶与通信计算重叠分别验证，否则平均 kernel 时间会掩盖整步 p95。</td></tr>
+<tr><th scope="row">重放、入图或 DSpark 才有精度偏差</th><td>固定权重与输入，一次仅切一个选项。先查 <code>cu_seqlens</code>、真实有效行与位置，再比 src 层、候选、Top‑K、物理槽和 scale。</td><td>放大测试包含图 bucket 从大切小、跨页、空请求、多查询验证及拒绝后下一步。bounded replay 用结果质量评估；同语义 eager/graph 用中间值和误差容限逐层对照。</td></tr>
+</tbody></table></div>
+<p><strong>可长期复用的算子方法。</strong> 小 batch 优先测 launch 与 metadata；长历史优先测页局部性、GM 字节和有效并行度。将 tile 的 Q 行、候选跨度、页分组、scale 和归约工作集分别记账，再增加双缓冲。若尝试融合 Q 投影、Norm、RoPE 或 KV writer，要同时验证布局、同步边界和核间负载。图执行还要记录刷新元数据的成本，用真实有效行与已填充行的比率解释收益。</p>
+</div></section>
+
+<section id="benchmark"><div class="pill">离线验收</div><h2>两代模型分别建基线，按请求阶段归因</h2>
+<p>在同一版本和设备上，先拿 V4 当前配置对照 V4 的改动，再拿 V4.1 当前配置对照 V4.1 的改动。跨代结果反映模型和实现一起变化。固定权重、SGLang、算子库、torch_npu、CANN、设备 SKU、拓扑、量化、输入输出长度与并发。对照组沿用相同的 TP、attention DP 和 EP 拓扑，decode 的 batch 按每个 attention DP rank 设置并核对。</p>
+<div class="table" tabindex="0" role="region" aria-label="离线测试矩阵"><table><thead><tr><th scope="col">测量</th><th scope="col">计时窗口</th><th scope="col">如何解读</th></tr></thead><tbody>
+<tr><th scope="row">steady-prefill</th><td>记录稳定的提示处理区间；同场景分冷启动、设备前缀命中、host 回载。</td><td>报告 prefill tokens/s、时间分位数、实际过层行数。TTFT 是请求级指标，采集时另计排队与回载。</td></tr>
+<tr><th scope="row">steady-decode</th><td>预先完成 prefill，并把模型加载和首次 capture 留在窗口之外。至少扫短/长上下文、低/高 batch。</td><td>报告输出 tokens/s、每步和每输出 token 的时间分位数。打开 DSpark 时同时给出接受的 token 数与验证成本。</td></tr>
+<tr><th scope="row">正确性</th><td>逐项打开 graph、量化、前缀回载、重放、推测解码。并保留没有这些改动的参考。</td><td>依次看位置/有效长度、页表、压缩边界、索引、注意力结果、logits。量化关注容差与 Top‑K 边缘；近似重放继续评估任务表现。</td></tr>
+</tbody></table></div>
+<p>设备结果需要带上形状、时间窗和测量口径。缓存容量、GM 读写字节、算子耗时和最终吞吐分别取证。软件版本或 batch 条件不同，只描述各自观测到的变化，先验证匹配条件再讨论归因。</p>
+</section>
+<section id="sources"><div class="pill">资料与验证</div><h2>参考资料与本地验证</h2>
+<ul>
+<li>模型与算法按论文版本和公开 checkpoint 配置交叉核对。正文的参数量对应所标注的版本与统计口径。<a href="https://arxiv.org/abs/2606.19348v1">V4 报告 v1</a> · <a href="https://arxiv.org/abs/2609.19969v1">V4.1 报告 v1</a> · <a href="https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/blob/main/config.json">V4.1‑Flash‑1017 配置</a></li>
+<li>算子分派、缓存布局、索引转换与状态管理按同一份固定 SGLang 源码核验。公开链接供定位实现，软件升级后需重新核对默认路径。<a href="https://github.com/sgl-project/sglang/blob/main/python/sglang/srt/models/deepseek_v4.py">模型前向</a> · <a href="https://github.com/sgl-project/sglang/blob/main/python/sglang/srt/hardware_backend/npu/attention/ascend_dsv4_backend.py">Ascend 后端</a> · <a href="https://github.com/sgl-project/sgl-kernel-npu">昇腾算子库</a></li>
+<li>交互和 CPU 小算例覆盖压缩封口、跨层选择、跨页与行字节计算。NPU 部分来自源码核验和纸面推导。本次没有新增 A3/A5 硬件性能或精度实测。</li>
+</ul>
+</section>
+<footer>单文件 HTML，可离线打开。</footer>
+</main><script>
+"use strict";
+
+function lengthView(length) {
+  const position = length - 1;
+  return {
+    p: String(position),
+    swa: "[" + Math.max(0, length - 128) + ", " + position + "]",
+    v4: Math.floor(length / 4) + " / " + Math.floor(length / 128),
+    pending: length % 4 ? "位置 " + (length - length % 4) + "–" + position : "无",
+    offset: Math.floor(position / 128) + " / " + position % 128
+  };
+}
+
+function layerView(layer) {
+  const modes = {
+    20: {mode:"Full", kv:"第 20 层新建", candidates:"第 20 层发布", topk:"第 20 层新选", selected:"[5, 130]"},
+    24: {mode:"Reindex", kv:"读取第 20 层", candidates:"在第 20 层候选内重打分", topk:"第 24 层新选", selected:"[6, 130]"},
+    25: {mode:"Reuse", kv:"读取第 20 层", candidates:"本层直接读取 Top‑K", topk:"读取第 24 层选择", selected:"[6, 130]"}
+  };
+  return {...modes[layer], local:"第 " + layer + " 层 Q、SWA KV"};
+}
+
+function locate(index, pageWidth, table) {
+  const page = Math.floor(index / pageWidth);
+  const offset = index % pageWidth;
+  const physical = table[page];
+  return {logical:page + " / " + offset, physical:physical + " / " + (physical * pageWidth + offset)};
+}
+
+function pageView(position) {
+  const swa = locate(position, 128, [7, 19]);
+  const item = Math.floor((position + 1) / 2) - 1;
+  const c2 = locate(item, 64, [31, 45]);
+  return {
+    swaLog:swa.logical, swaPhys:swa.physical, item:String(item), c2Log:c2.logical, c2Phys:c2.physical,
+    write:position % 2 ? "提交 C2 条目 " + item : "只暂存位置 " + position + " 的 C2 输入"
+  };
+}
+
+function wireFigure(id, key, view) {
+  const figure = document.getElementById(id);
+  const selector = "button[data-" + key + "]";
+  const buttons = Array.from(figure.querySelectorAll(selector));
+  const fields = Array.from(figure.querySelectorAll("[data-field]"));
+  const tiles = Array.from(figure.querySelectorAll(".tile[data-page]"));
+  for (const button of buttons) {
+    button.addEventListener("click", () => {
+      const values = view(Number(button.dataset[key]));
+      for (const field of fields) field.textContent = values[field.dataset.field];
+      for (const tile of tiles) {
+        const logicalPage = values[tile.dataset.pool + "Log"].split(" / ")[0];
+        tile.toggleAttribute("data-active", logicalPage === tile.dataset.page);
+      }
+      for (const choice of buttons) choice.setAttribute("aria-pressed", String(choice === button));
+    });
+  }
+}
+
+wireFigure("length-demo", "length", lengthView);
+wireFigure("layer-demo", "layer", layerView);
+wireFigure("page-demo", "pos", pageView);
+</script>
+</body>
+</html>
