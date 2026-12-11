@@ -1,4 +1,4 @@
-# Peihan Li 的个人博客
+# Andy Li 的个人博客
 
 基于 [Chirpy](https://github.com/cotes2020/jekyll-theme-chirpy)，部署到 https://andyli429.github.io。
 

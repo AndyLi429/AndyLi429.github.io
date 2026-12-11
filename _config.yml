@@ -13,12 +13,12 @@ timezone: Asia/Shanghai
 # jekyll-seo-tag settings › https://github.com/jekyll/jekyll-seo-tag/blob/master/docs/usage.md
 # ↓ --------------------------
 
-title: Peihan Li # the main title
+title: Andy Li # the main title
 
 tagline: AI 推理 · 后端工程 · 技术实践
 
 description: >- # used by seo meta and the atom feed
-  Peihan Li 的个人技术博客，记录 AI 推理优化、SGLang 与后端工程实践。
+  Andy Li 的个人技术博客，记录 AI 推理优化、SGLang 与后端工程实践。
 
 # Fill in the protocol & hostname for your site.
 # E.g. 'https://username.github.io', note that it does not end with a '/'.
@@ -33,7 +33,7 @@ twitter:
 social:
   # Change to your full name.
   # It will be displayed as the default author of the posts and the copyright owner in the Footer
-  name: Peihan Li
+  name: Andy Li
   email: lipeihan1994@gmail.com # change to your email address
   fediverse_handle: # fill in your fediverse handle. E.g. "@username@domain.com"
   links:
