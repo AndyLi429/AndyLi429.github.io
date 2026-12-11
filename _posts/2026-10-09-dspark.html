@@ -248,7 +248,7 @@ code, pre, kbd { font-family: var(--font-mono); }
 
 /* ── Toolbar ─────────────────────────────── */
 .am-toolbar {
-  position: fixed; top: 12px; inset-inline-end: 12px; z-index: 10; display: flex; gap: 6px;
+  position: fixed; top: calc(var(--site-bar-height) + 12px); inset-inline-end: 12px; z-index: 10; display: flex; gap: 6px;
 }
 .am-btn {
   font: 12px/1 var(--font-sans); color: var(--ink); background: var(--paper);
@@ -656,7 +656,7 @@ code, pre, kbd { font-family: var(--font-mono); }
 .am-doc { max-width: 1120px; margin: 0 auto; padding: 40px 28px 64px; }
 .am-doc-layout { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 32px; align-items: start; }
 .am-doc-layout--notoc { grid-template-columns: minmax(0, 1fr); max-width: 860px; }
-.am-toc { position: sticky; top: 24px; font-size: 13px; }
+.am-toc { position: sticky; top: calc(var(--site-bar-height) + 24px); font-size: 13px; }
 .am-toc a { display: block; color: var(--ink-2); text-decoration: none; padding: 4px 0; padding-inline-start: 10px; border-inline-start: 2px solid var(--line-2); }
 .am-toc a:hover { color: var(--ink); border-inline-start-color: var(--accent); }
 .am-doc-body > .am-panel + .am-panel { margin-top: 20px; }
@@ -727,8 +727,10 @@ html[data-theme="paper"] .am-md p, html[data-theme="paper"] .am-md li, html[data
 html[data-theme="paper"] .am-md p { margin-bottom: 12px; }
 html[data-theme="paper"] .am-md table { font-family: var(--font-sans); }
 </style>
+{% include metadata-hook.html %}
 </head>
 <body>
+{% include site-bar.html %}
 <div class="am-toolbar" data-am-root-lang="zh-CN" data-am-root-theme="blueprint" data-am-root-mode="auto" data-am-root-style="80">
 <label class="am-pick">主题<select data-am="theme"><option value="blueprint" selected>图纸</option><option value="shadcn">卡片</option><option value="paper">纸张</option></select></label>
 <label class="am-pick">明暗<select data-am="mode"><option value="auto" selected>跟随系统</option><option value="light">亮</option><option value="dark">暗</option></select></label>
@@ -2339,5 +2341,7 @@ if (panels.length > 1) {
 }
 })();
 </script>
+
+{% include post-nav.html standalone=true %}
 </body>
 </html>

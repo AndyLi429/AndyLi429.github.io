@@ -19,7 +19,7 @@ excerpt: "用四库调用关系图和三个交互算例，读懂 Ascend 950 上�
 <style>
 :root{color-scheme:light;--paper:#f7f4eb;--white:#fffdf7;--ink:#152724;--muted:#4b615a;--green:#155850;--dark:#122d29;--line:#c9d2c7;--mint:#dcefe6;--gold:#f4dab0;--edge:clamp(18px,5vw,74px);--sans:"Source Han Sans SC","Microsoft YaHei UI","PingFang SC",sans-serif;--serif:"Source Han Serif SC","Noto Serif CJK SC","Songti SC","SimSun",serif;--mono:"Cascadia Mono","Consolas",monospace}
 *{box-sizing:border-box}
-html{scroll-padding-top:5.6rem}
+html{--site-anchor-gap:5.6rem}
 body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.86 var(--sans);overflow-wrap:anywhere}
 a{color:var(--green);text-decoration-thickness:1px;text-underline-offset:.23em}
 a:hover{text-decoration-thickness:2px}
@@ -41,7 +41,7 @@ a:hover{text-decoration-thickness:2px}
 .flow li:not(:last-child)::after{content:"→";position:absolute;right:-20px;top:50%;transform:translateY(-50%);color:#afe3cd}
 .flow b,.flow small{display:block}
 .flow small{color:#c6e0d4;font-size:.78rem;line-height:1.48}
-.nav{background:#efeee4;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+.nav{background:#efeee4;border-bottom:1px solid var(--line);position:sticky;top:var(--site-bar-height);z-index:5}
 .nav-inner{display:flex;flex-wrap:wrap;gap:4px 19px;padding:10px var(--edge);font-size:.83rem}
 .nav a{text-decoration:none;white-space:nowrap;padding:2px 0}
 .nav a:hover{text-decoration:underline}
@@ -112,9 +112,11 @@ input[type=radio]{margin:0;accent-color:#2b7760;width:15px;height:15px;flex:none
 .map-join{margin-top:10px;background:var(--mint)}
 @media(max-width:650px){.map-branches{grid-template-columns:1fr}}
 </style>
+{% include metadata-hook.html %}
 </head>
 <body>
 <a class="skip" href="#article">跳到正文</a>
+{% include site-bar.html %}
 <header class="hero">
   <div class="hero-inner">
     <p class="scope">DeepSeek-V4.1-Flash · DeepInfer 2026 年 11 月性能更新</p>
@@ -439,5 +441,7 @@ for (const [name, render] of [["position", renderCache], ["projection", renderPr
   render(field.querySelector(":checked").value);
 }
 </script>
+
+{% include post-nav.html standalone=true %}
 </body>
 </html>

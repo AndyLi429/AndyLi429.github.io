@@ -22,8 +22,10 @@ excerpt: "沿同一条请求，用三张交互图读懂 DeepSeek V4 与 V4.1 的
 @media(max-width:680px){.flow{grid-template-columns:1fr}.flow span{display:inline}.readout{grid-template-columns:repeat(2,minmax(0,1fr))}section{padding:2rem 0}.datum:nth-child(3n+2){background:var(--pale)}.datum:nth-child(even){background:var(--amber)}}@media(max-width:355px){.readout{grid-template-columns:1fr}}@media print{header{background:white;color:black;padding:1rem 0}header p,.series{color:black}.figure{break-inside:avoid}button{min-height:auto}}
 .subsection{scroll-margin-top:1rem}.steps{padding-inline-start:1.5rem}.steps li{padding-inline-start:.25rem}.subsection>h3{margin-top:2.25rem}.figure figcaption .source{display:block}@media(min-width:681px){.flow li:not(:last-child){position:relative}.flow li:not(:last-child)::after{content:"›";position:absolute;right:-.53rem;top:35%;color:var(--green);font-weight:900;z-index:1}}
 </style>
+{% include metadata-hook.html %}
 </head>
 <body>
+{% include site-bar.html %}
 
 <header><div class="series">推理工程笔记 · 模型与运行时</div><h1>DeepSeek V4 与 V4.1<br>两代架构的昇腾实现</h1><p>长上下文请求每生成一个 token，就要决定保留哪些历史、读哪些页、在哪些层重新打分。本文分两篇。上篇从零走完 V4-Flash 的 CSA/HCA，下篇单独走完 V4.1-Flash 的 CED 与 CSA2。两篇都追到 SGLang 在 A3、A5 上实际使用的缓存和算子，并以同一条请求做边界检查。</p></header>
 <main>
@@ -217,5 +219,7 @@ wireFigure("length-demo", "length", lengthView);
 wireFigure("layer-demo", "layer", layerView);
 wireFigure("page-demo", "pos", pageView);
 </script>
+
+{% include post-nav.html standalone=true %}
 </body>
 </html>

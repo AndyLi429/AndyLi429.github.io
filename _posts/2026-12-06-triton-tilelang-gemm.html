@@ -100,8 +100,10 @@ footer{border-top:1px solid var(--line);margin-top:34px;padding-top:11px;color:v
 @media(max-width:450px){.cards,.matrix-set{grid-template-columns:repeat(2,minmax(0,1fr))}.order-grid div{padding-inline:2px}.flow figcaption{padding-inline:3px}}
 @media print{.hero{background:white;color:var(--ink)}h1 span,.kicker,.lead{color:var(--ink)}nav{display:none}.lab,.flow{break-inside:avoid}}
 </style>
+{% include metadata-hook.html %}
 </head>
 <body>
+{% include site-bar.html %}
 <header class="hero"><div class="wrap">
  <p class="kicker">TRITON · TILELANG · GEMM</p>
  <h1>从两段 Python 到一个快算子<span>用同一个矩阵乘理解编译器与调优</span></h1>
@@ -438,5 +440,7 @@ updateTail();
 updateOrder();
 updateResources();
 </script>
+
+{% include post-nav.html standalone=true %}
 </body>
 </html>

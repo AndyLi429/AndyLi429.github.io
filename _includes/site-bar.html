@@ -1,0 +1,27 @@
+{% include lang.html %}
+{% capture site_sections %}
+  {% for tab in site.tabs %}
+    {% unless tab.url == '/archives/' %}
+      {% assign tab_key = tab.url | split: '/' | last %}
+      <a class="site-bar__section" href="{{ tab.url | relative_url }}">
+        {{- site.data.locales[lang].tabs[tab_key] | default: tab.title | escape -}}
+      </a>
+    {% endunless %}
+  {% endfor %}
+{% endcapture %}
+
+<div class="site-bar">
+  <div class="site-bar__inner">
+    <a class="site-bar__brand" href="{{ '/' | relative_url }}" aria-label="{{ site.title | escape }} · 返回首页">
+      {{- site.title | escape -}}
+    </a>
+    <nav class="site-bar__links" aria-label="站点导航">
+      <div class="site-bar__desktop">{{ site_sections }}</div>
+      <a class="site-bar__archive" href="{{ '/archives/' | relative_url }}">文章归档 <span aria-hidden="true">→</span></a>
+      <details class="site-bar__menu">
+        <summary>栏目</summary>
+        <div>{{ site_sections }}</div>
+      </details>
+    </nav>
+  </div>
+</div>

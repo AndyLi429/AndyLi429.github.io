@@ -1,7 +1,18 @@
 ---
-layout: page
+layout: default
 title: "404"
 permalink: /404.html
 ---
 
-抱歉，这个页面不存在。你可以[返回首页]({{ '/' | relative_url }})，或使用搜索查找文章。
+<article class="px-1">
+  <h1 class="dynamic-title">页面不存在</h1>
+  <div class="content">
+    <p>你可以浏览文章归档，或使用站内搜索查找文章。</p>
+    <nav class="site-post-nav" aria-label="继续浏览">
+      <div class="site-post-nav__grid">
+        <a class="site-post-nav__item" href="{{ '/' | relative_url }}">返回首页</a>
+        <a class="site-post-nav__item" href="{{ '/archives/' | relative_url }}">浏览文章归档</a>
+      </div>
+    </nav>
+  </div>
+</article>

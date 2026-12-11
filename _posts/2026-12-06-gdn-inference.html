@@ -33,7 +33,6 @@ header{background:var(--deep);color:#f3f7f0;background-image:linear-gradient(90d
 .kicker{color:#b4e2d2;font:600 .82rem/1.5 var(--mono);letter-spacing:.13em;margin-bottom:15px}
 h1{font-size:clamp(2.4rem,6.4vw,5.2rem)}
 h1 span{display:block;color:#c4efd9;font-size:.55em;letter-spacing:-.04em;margin-top:.28em}
-.home-link{display:inline-block;margin-top:17px;color:#c4efd9;font-size:.89rem;font-weight:700;text-underline-offset:.3em}
 .lead{max-width:42em;margin-top:23px;color:#ebf3ef;font-size:clamp(1rem,2vw,1.21rem);line-height:1.75}
 .nav{background:#eef3ed;border-bottom:1px solid var(--rule)}
 .nav ul{max-width:1130px;margin:0 auto;padding:10px 34px;display:flex;gap:7px 25px;flex-wrap:wrap;list-style:none;font-size:.84rem}
@@ -111,14 +110,15 @@ footer{border-top:1px solid var(--rule);margin-top:54px;padding-top:13px;color:v
 .token small{font:.68rem/1.35 var(--text)}
 .token.reused{min-width:49px;border:1px solid #7fb3a7;background:var(--wash);color:var(--teal)}
 .token.replayed{min-width:49px;border:1px dashed #ab765b;background:var(--sand);color:var(--amber)}</style>
+{% include metadata-hook.html %}
 </head>
 <body>
+{% include site-bar.html %}
 <header>
   <div class="mast">
     <p class="kicker">GATED DELTANET · 推理工程</p>
     <h1>GDN 怎么记住过去<span>从混合注意力到性能与精度排障</span></h1>
     <p class="lead">部署混合注意力模型时，长 prompt 首 token 变慢，或者开启投机解码后开始重复输出，可能都要查到 GDN 层。GDN 把历史写进固定形状的状态，减少了线性层随上下文增长的缓存开销。性能和精度要沿这份状态的创建、复用和提交来定位。</p>
-    <a class="home-link" href="/">返回博客首页</a>
   </div>
 </header>
 <nav class="nav" aria-label="文章目录">
@@ -391,5 +391,7 @@ updateState();
 updateChunks();
 updateVerify();
 </script>
+
+{% include post-nav.html standalone=true %}
 </body>
 </html>

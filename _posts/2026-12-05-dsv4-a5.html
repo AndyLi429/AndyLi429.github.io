@@ -20,12 +20,12 @@ excerpt: "沿着一次推理请求理解 DeepSeek V4 在 Ascend A5 上的实现�
   --mono: "Cascadia Mono", Consolas, ui-monospace, monospace;
 }
 * { box-sizing: border-box; }
-html { scroll-padding-top: 1.4rem; }
+html { --site-anchor-gap: 1.4rem; }
 body { margin: 0; background: var(--paper); color: var(--ink); font: 1rem/1.78 var(--ui); }
 [hidden] { display: none !important; }
 a { color: var(--accent); text-underline-offset: .22em; }
 a:focus-visible, button:focus-visible, select:focus-visible, [tabindex]:focus-visible { outline: 3px solid #ad6718; outline-offset: 3px; }
-.skip { position: absolute; z-index: 5; inset: .5rem auto auto .5rem; padding: .5rem 1rem; background: var(--card); transform: translateY(-150%); }
+.skip { position: absolute; z-index: 20; inset: .5rem auto auto .5rem; padding: .5rem 1rem; background: var(--card); transform: translateY(-150%); }
 .skip:focus { transform: translateY(0); }
 p { margin: .8rem 0 1rem; }
 h1,h2,h3 { line-height: 1.25; text-wrap: balance; }
@@ -58,7 +58,7 @@ h1 span { white-space: nowrap; }
 .hero-lane :last-child { grid-column-end: -1; }
 .hero-lane:first-child :last-child,.hero-lane:last-child :last-child { grid-column-start: span 2; }
 .reading { display: grid; grid-template-columns: 170px minmax(0, 880px); justify-content: center; gap: clamp(1.2rem,3.8vw,4rem); padding: 2.5rem clamp(1rem,4vw,3rem); }
-.outline nav { position: sticky; top: 1.25rem; display: grid; padding-left: .85rem; border-left: 2px solid #a0bdb1; gap: .45rem; }
+.outline nav { position: sticky; top: calc(var(--site-bar-height) + 1.25rem); display: grid; padding-left: .85rem; border-left: 2px solid #a0bdb1; gap: .45rem; }
 .outline a { font-size: .88rem; color: var(--muted); text-decoration: none; }
 .outline a:hover,.outline a:focus-visible { color: var(--accent); text-decoration: underline; }
 section { padding: clamp(1.6rem,4vw,3rem) 0; border-bottom: 1px solid var(--line); }
@@ -137,14 +137,17 @@ footer { padding: 1rem; text-align: center; color: var(--muted); font-size: .8re
   table { font-size: .78rem; }
   .hero-lane { grid-template-columns: 2.6rem repeat(4,minmax(0,1fr)); }
 }
-</style></head><body><a class="skip" href="#story">跳到正文</a>
+</style>{% include metadata-hook.html %}
+</head><body>
+<a class="skip" href="#story">跳到正文</a>
+{% include site-bar.html %}
 <header class="hero">
   <div class="hero-inner">
     <div class="hero-copy">
       <p class="eyebrow">SGLang × Ascend Atlas A5</p>
       <h1>DeepSeek V4<br>怎样跑在 <span>A5 上</span></h1>
       <p class="dek">一次生成要过两道关。Attention 得知道该读哪几段历史，MoE 得把激活按专家排好，再用正确的量化格式做两次矩阵乘。</p>
-      <div class="hero-links"><a href="/">Peihan Li 的博客首页</a><a href="#attention">看 Attention 怎么读</a><a href="#moe">看 MoE 怎么算</a></div>
+      <div class="hero-links"><a href="#attention">看 Attention 怎么读</a><a href="#moe">看 MoE 怎么算</a></div>
     </div>
     <div class="hero-figure" aria-label="DSV4 A5 的 Attention 与 MoE 数据流">
       <div class="hero-lane"><b>历史</b><span>原始窗口</span><span>C4 / C128</span><span>共享 KV Attention</span></div>
@@ -367,4 +370,6 @@ get("ring-length").addEventListener("change", updateRing);
 updateAttention();
 updateRing();
 updateMoe("normal");
-</script></body></html>
+</script>
+{% include post-nav.html standalone=true %}
+</body></html>
