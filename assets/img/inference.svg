@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 300" fill="none">
+  <defs>
+    <linearGradient id="face" x2="1" y2="1">
+      <stop stop-color="#297c72"/><stop offset="1" stop-color="#103737"/>
+    </linearGradient>
+    <pattern id="cells" width="17" height="17" patternUnits="userSpaceOnUse">
+      <rect x="1" y="1" width="14" height="14" rx="1" fill="#6ee6be" fill-opacity=".29" stroke="#90ecd0" stroke-width=".7"/>
+    </pattern>
+    <g id="plane" stroke-linejoin="round">
+      <path d="M-126 0v9L0 72 126 9V0" fill="#123836"/>
+      <path d="M0 63v9M-126 0 0-63 126 0 0 63Z" fill="url(#face)"/>
+      <path d="M-110 0 0-55 110 0 0 55Z" opacity=".6"/>
+    </g>
+    <g id="wires">
+      <path d="M-69 31l-59 30h-44l-50 25m169-47-81 41h-26l-31 16m157-48-90 45v13l-48 24M-16 56l-73 37v20l-23 12"/>
+      <g fill="#eaca8a" stroke="none">
+        <circle cx="-222" cy="86" r="3"/><circle cx="-160" cy="80" r="3"/>
+        <circle cx="-124" cy="106" r="3"/><circle cx="-112" cy="125" r="3"/>
+      </g>
+    </g>
+    <g id="pair"><use href="#wires"/><use href="#wires" transform="scale(-1 1)"/></g>
+  </defs>
+  <g transform="translate(240 150)" stroke="#97e8cf">
+    <g stroke="#589f93" opacity=".75"><use href="#pair" y="10"/><use href="#pair" transform="translate(0 -10) scale(1 -1)"/></g>
+    <use href="#plane" y="55"/>
+    <use href="#plane" y="18"/>
+    <use href="#plane" y="-19"/>
+    <path d="M-126-56V55M126-56V55M0 7v111M-63-24V87M63-24V87" stroke-dasharray="3 4" opacity=".65"/>
+    <use href="#plane" y="-56"/>
+    <g transform="matrix(.72 .36 -.72 .36 0 -107)">
+      <rect width="136" height="136" stroke="none" fill="url(#cells)"/>
+      <path fill="#f3c781" stroke="#ffdfa1" d="M51 51h32v32H51zM102 17h14v14h-14zM17 85h14v14H17z"/>
+    </g>
+    <path d="M-109-38h26M-109-33h14M84-35h14M-98 12h14M79 51h12" stroke="#f8cc85" stroke-width="2" transform="skewY(26.565)"/>
+  </g>
+</svg>

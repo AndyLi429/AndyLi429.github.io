@@ -1,4 +1,10 @@
-<!-- The Top Bar -->
+{% if page.layout == 'home' %}
+  <div class="journal-cover">
+    <div class="journal-label">{{ site.title | escape }} / Engineering Notes</div>
+    <h1>推理工程手记</h1>
+    <p>{{ site.tagline | escape }}</p>
+  </div>
+{% endif %}
 
 <header id="topbar-wrapper" class="flex-shrink-0" aria-label="页面顶部">
   <div
@@ -8,7 +14,9 @@
     <nav id="breadcrumb" aria-label="当前位置">
       {% assign paths = page.url | split: '/' %}
 
-      {% if paths.size == 0 or page.layout == 'home' %}
+      {% if page.layout == 'home' %}
+        <strong>最新文章</strong>
+      {% elsif paths.size == 0 %}
         <!-- index page -->
         <span>{{ site.data.locales[include.lang].tabs.home | capitalize }}</span>
 
