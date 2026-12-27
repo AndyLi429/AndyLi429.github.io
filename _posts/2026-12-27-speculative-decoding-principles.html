@@ -1,0 +1,380 @@
+---
+layout: false
+title: "投机解码原理：新手图解指南"
+date: 2026-12-27 16:58:00 +0800
+categories: [AI, 推理优化]
+tags: [speculative-decoding, eagle, dflash, dspark, sglang]
+permalink: /posts/speculative-decoding-principles/
+description: "用 4 张图解与交互实验，从零讲清投机解码的并行验证、拒绝采样、EAGLE/DFlash/DSpark 草稿架构以及 SGLang 的 static/compact 布局。"
+excerpt: "一文图解投机解码：为什么能一次验多字、拒绝采样怎么保分布、EAGLE/DFlash/DSpark 怎么猜得准，以及 SGLang 的 static/compact 布局。"
+---
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>投机解码原理｜新手图解指南</title>
+<link rel="canonical" href="https://andyli429.github.io/posts/speculative-decoding-principles/">
+<meta name="description" content="用 4 张图解与交互实验，从零讲清投机解码的并行验证、拒绝采样、EAGLE/DFlash/DSpark 草稿架构以及 SGLang 的 static/compact 布局。">
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#192f3d;background:#faf9f5;font:17px/1.85 "Segoe UI","Microsoft YaHei",sans-serif}
+main{max-width:820px;margin:auto;padding:52px 24px 90px;overflow-wrap:anywhere}
+h1,h2{line-height:1.4;letter-spacing:-.02em;text-wrap:balance}
+h1{font-size:clamp(28px,5vw,42px);margin:14px 0 22px}
+h2{margin:50px 0 18px;border-top:1px solid #cbd7d5;padding-top:24px;font-size:24px}
+small,a,em{color:#006c65}
+small{font:bold 13px monospace;letter-spacing:.08em}
+em{font-style:normal;font-weight:bold;margin-right:12px}
+a{text-underline-offset:4px}
+p{margin:14px 0}
+.lead{font-size:18.5px;color:#243e4d}
+.note{font-size:14.5px;color:#526873}
+.tldr{background:#e7f2ef;border-left:4px solid #006c65;border-radius:0 10px 10px 0;padding:16px 20px;margin:20px 0;font-size:16px}
+.panel,pre{background:#eef3ef;border-radius:10px;padding:18px 20px;margin:20px 0}
+pre{font:15px/1.85 Consolas,monospace;white-space:pre;overflow-x:auto}
+figure{margin:24px 0;padding:16px;background:#fff;border:1px solid #d6e1de;border-radius:12px}
+figure svg{display:block;width:100%;height:auto}
+figcaption{margin-top:10px;font-size:14px;color:#526873;text-align:center}
+table{width:100%;border-collapse:collapse;font-size:15px;line-height:1.65;margin:18px 0}
+td,th{text-align:left;vertical-align:top;padding:10px 8px;border-bottom:1px solid #cedad7}
+th{color:#006c65;background:#eaf0ed}
+tr>:first-child{font-weight:bold}
+input{width:100%;accent-color:#006c65}
+button{border:1px solid #006c65;color:#006c65;padding:6px 14px;background:#fff;border-radius:5px;cursor:pointer;font-size:14px}
+button:hover{background:#e7f2ef}
+.bar{height:20px;display:flex;margin:4px 0 12px;background:#e2e8e6;border-radius:4px;overflow:hidden}
+.bar i{background:#10766e}
+.bar b{background:#edb457}
+.bar u{background:#8fa9b8}
+#bars{font-size:14.5px}
+nav{display:flex;gap:8px 18px;flex-wrap:wrap;font-size:15px;margin:18px 0}
+@media(max-width:570px){
+  main{padding:28px 15px}
+  td,th{padding:8px 4px;font-size:13px}
+  h2{font-size:21px}
+  .panel,pre,figure{padding:12px}
+  pre{font-size:13.5px}
+}
+@media print{
+  h2{break-after:avoid}
+  table,pre,.panel,figure{break-inside:avoid}
+  *{print-color-adjust:exact}
+}
+</style>
+{% include metadata-hook.html %}
+</head>
+<body>
+{% include site-bar.html %}
+<main>
+<small>AI INFRA　/　DECODE 入门图解</small>
+<h1>投机解码怎么一次多写几个词，<br>还保持原来的概率分布？</h1>
+<p class="lead">假设大模型正在回答“下一站去哪里？”，已经写到“下一站去”。一个小而快的<strong>草稿模型</strong>抢先猜了三个字：“北、京、站”。大模型看过之后，能不能一次全收？如果它只认可“北、京”，第三个字该怎么选？</p>
+
+<div class="tldr">
+  <strong>一句话看懂投机解码：</strong>用便宜的<strong>草稿模型</strong>先猜一段话，再用<strong>大模型一次并行验证</strong>；通过<strong>拒绝采样</strong>做“多退少补”，保证最终输出的概率分布和大模型自己一个字一个字写<strong>完全一致</strong>。
+</div>
+
+<nav>
+  <a href="#round">01 为什么能一次验多字</a>
+  <a href="#sample">02 拒绝采样怎么保分布</a>
+  <a href="#draft">03 草稿架构演进</a>
+  <a href="#cost">04 多猜一定更快吗</a>
+  <a href="#layout">05 工程里的 static 与 compact</a>
+</nav>
+<p class="note">为便于心算，下文假设每个汉字恰好是 1 个 token，概率与耗时均为教学示例。</p>
+
+<!-- ==================== 01 ==================== -->
+<h2 id="round"><em>01</em>大模型为什么能一次验证三个字？</h2>
+<p>平时大模型生成文本时，必须<strong>一个字一个字等</strong>：算出“去”后面的概率、抽中“北”，才能把“北”送回去算下一个字。因为不知道下一个字是什么，没法并行。</p>
+<p>投机解码的思路很简单：让小模型先“瞎猜”一种未来（北、京、站），把已经确定的锚点“去”和猜出来的 3 个字<strong>拼成 4 个位置，一次喂给大模型</strong>。大模型内部用因果注意力，每个位置只能看到它前面的字，所以一次前向就能同时给 4 个位置打分：</p>
+
+<figure>
+  <svg viewBox="0 0 760 250" xmlns="http://www.w3.org/2000/svg" font-family="Segoe UI, Microsoft YaHei, sans-serif">
+    <rect x="10" y="10" width="740" height="230" rx="10" fill="#faf9f5"/>
+    <text x="30" y="42" font-size="13" fill="#526873" font-weight="bold">已有 KV 缓存</text>
+    <rect x="26" y="54" width="110" height="44" rx="8" fill="#e2eae8" stroke="#9eb3b0"/>
+    <text x="81" y="81" font-size="16" fill="#192f3d" text-anchor="middle" font-weight="bold">下 一 站</text>
+
+    <text x="165" y="42" font-size="13" fill="#006c65" font-weight="bold">本轮并行送入大模型（1 次前向）</text>
+    <rect x="165" y="54" width="118" height="44" rx="8" fill="#d9efe9" stroke="#006c65" stroke-width="1.5"/>
+    <text x="224" y="75" font-size="16" fill="#192f3d" text-anchor="middle" font-weight="bold">去</text>
+    <text x="224" y="92" font-size="11" fill="#006c65" text-anchor="middle">锚点（已确定）</text>
+
+    <rect x="305" y="54" width="118" height="44" rx="8" fill="#fff6e0" stroke="#d49b35" stroke-width="1.5"/>
+    <text x="364" y="75" font-size="16" fill="#192f3d" text-anchor="middle" font-weight="bold">北</text>
+    <text x="364" y="92" font-size="11" fill="#9a6b13" text-anchor="middle">草稿 1</text>
+
+    <rect x="445" y="54" width="118" height="44" rx="8" fill="#fff6e0" stroke="#d49b35" stroke-width="1.5"/>
+    <text x="504" y="75" font-size="16" fill="#192f3d" text-anchor="middle" font-weight="bold">京</text>
+    <text x="504" y="92" font-size="11" fill="#9a6b13" text-anchor="middle">草稿 2</text>
+
+    <rect x="585" y="54" width="118" height="44" rx="8" fill="#fff6e0" stroke="#d49b35" stroke-width="1.5"/>
+    <text x="644" y="75" font-size="16" fill="#192f3d" text-anchor="middle" font-weight="bold">站</text>
+    <text x="644" y="92" font-size="11" fill="#9a6b13" text-anchor="middle">草稿 3</text>
+
+    <g stroke="#006c65" stroke-width="1.8" fill="none">
+      <line x1="224" y1="98" x2="224" y2="128"/>
+      <line x1="364" y1="98" x2="364" y2="128"/>
+      <line x1="504" y1="98" x2="504" y2="128"/>
+      <line x1="644" y1="98" x2="644" y2="128"/>
+    </g>
+    <g fill="#006c65">
+      <polygon points="224,134 219,125 229,125"/>
+      <polygon points="364,134 359,125 369,125"/>
+      <polygon points="504,134 499,125 509,125"/>
+      <polygon points="644,134 639,125 649,125"/>
+    </g>
+
+    <rect x="165" y="138" width="118" height="54" rx="8" fill="#e7f5f0" stroke="#10766e"/>
+    <text x="224" y="159" font-size="13" fill="#10766e" text-anchor="middle" font-weight="bold">分布 p₁ → 验“北”</text>
+    <text x="224" y="180" font-size="13" fill="#10766e" text-anchor="middle">✓ 通过</text>
+
+    <rect x="305" y="138" width="118" height="54" rx="8" fill="#e7f5f0" stroke="#10766e"/>
+    <text x="364" y="159" font-size="13" fill="#10766e" text-anchor="middle" font-weight="bold">分布 p₂ → 验“京”</text>
+    <text x="364" y="180" font-size="13" fill="#10766e" text-anchor="middle">✓ 通过</text>
+
+    <rect x="445" y="138" width="118" height="54" rx="8" fill="#fdece8" stroke="#c85a32"/>
+    <text x="504" y="159" font-size="13" fill="#c85a32" text-anchor="middle" font-weight="bold">分布 p₃ → 验“站”</text>
+    <text x="504" y="180" font-size="13" fill="#c85a32" text-anchor="middle">✗ 拒绝 → 改采“市”</text>
+
+    <rect x="585" y="138" width="118" height="54" rx="8" fill="#f1f3f4" stroke="#b0bec5" stroke-dasharray="4 3"/>
+    <text x="644" y="159" font-size="13" fill="#78909c" text-anchor="middle">分布 p₄（备用）</text>
+    <text x="644" y="180" font-size="12" fill="#78909c" text-anchor="middle">全收才用，本轮作废</text>
+
+    <text x="380" y="222" font-size="13.5" fill="#192f3d" text-anchor="middle">
+      本轮提交：<tspan font-weight="bold" fill="#006c65">北、京、市</tspan>（前进 3 步）　|　KV 缓存保留到“京”，“市”作为下一轮锚点
+    </text>
+  </svg>
+  <figcaption>图 1：大模型一次前向并行验证 3 个草稿字。如果 3 个全通过，还能用 p₄ 额外多采 1 个 bonus token，一轮前进 4 步。</figcaption>
+</figure>
+
+<p>如果是<strong>贪心解码</strong>（每次只选最高分），验收只需逐位核对“草稿是不是大模型的最高分”，遇到第一个不对就换成大模型的选择。但如果要做<strong>随机采样</strong>（让回答有丰富度），怎么判定“通过”才不会破坏原分布？</p>
+
+<!-- ==================== 02 ==================== -->
+<h2 id="sample"><em>02</em>拒绝采样：为什么输出分布完全不变？</h2>
+<p>假设“下一站去”后面只有 3 个候选字：北、上、广。把同一句话重复生成 100 次，大模型（目标概率 <code>p</code>）希望“北、上、广”分别出现 50、30、20 次；草稿模型（草稿概率 <code>q</code>）偏爱“北”，分别猜了 70、20、10 次。</p>
+
+<figure>
+  <svg viewBox="0 0 760 215" xmlns="http://www.w3.org/2000/svg" font-family="Segoe UI, Microsoft YaHei, sans-serif">
+    <rect x="10" y="10" width="740" height="195" rx="10" fill="#faf9f5"/>
+    <text x="30" y="38" font-size="13.5" fill="#192f3d" font-weight="bold">“多退少补”直观账本（每 100 次生成）</text>
+
+    <text x="130" y="66" font-size="15" fill="#192f3d" text-anchor="middle" font-weight="bold">北（猜多了）</text>
+    <rect x="65" y="78" width="55" height="90" rx="4" fill="#d9efe9" stroke="#10766e"/>
+    <text x="92" y="128" font-size="13" fill="#10766e" text-anchor="middle" font-weight="bold">目标 50</text>
+    <rect x="135" y="78" width="55" height="64" rx="4" fill="#10766e"/>
+    <text x="162" y="114" font-size="12" fill="#fff" text-anchor="middle">保留 50</text>
+    <rect x="135" y="142" width="55" height="26" rx="4" fill="#c85a32"/>
+    <text x="162" y="159" font-size="11.5" fill="#fff" text-anchor="middle">退回 20</text>
+    <text x="130" y="190" font-size="12" fill="#526873" text-anchor="middle">接受率 50/70 ≈ 71%</text>
+
+    <text x="380" y="66" font-size="15" fill="#192f3d" text-anchor="middle" font-weight="bold">上（猜少了）</text>
+    <rect x="315" y="114" width="55" height="54" rx="4" fill="#fff6e0" stroke="#d49b35"/>
+    <text x="342" y="145" font-size="13" fill="#9a6b13" text-anchor="middle" font-weight="bold">目标 30</text>
+    <rect x="385" y="132" width="55" height="36" rx="4" fill="#edb457"/>
+    <text x="412" y="154" font-size="12" fill="#192f3d" text-anchor="middle">全收 20</text>
+    <rect x="385" y="114" width="55" height="18" rx="4" fill="#fdece8" stroke="#c85a32" stroke-dasharray="3 2"/>
+    <text x="412" y="127" font-size="11" fill="#c85a32" text-anchor="middle">补 +10</text>
+    <text x="380" y="190" font-size="12" fill="#526873" text-anchor="middle">接受率 100%，缺 10</text>
+
+    <text x="630" y="66" font-size="15" fill="#192f3d" text-anchor="middle" font-weight="bold">广（猜少了）</text>
+    <rect x="565" y="132" width="55" height="36" rx="4" fill="#e8eff2" stroke="#6c8b9c"/>
+    <text x="592" y="154" font-size="13" fill="#466270" text-anchor="middle" font-weight="bold">目标 20</text>
+    <rect x="635" y="150" width="55" height="18" rx="4" fill="#8fa9b8"/>
+    <text x="662" y="163" font-size="11.5" fill="#fff" text-anchor="middle">全收 10</text>
+    <rect x="635" y="132" width="55" height="18" rx="4" fill="#fdece8" stroke="#c85a32" stroke-dasharray="3 2"/>
+    <text x="662" y="145" font-size="11" fill="#c85a32" text-anchor="middle">补 +10</text>
+    <text x="630" y="190" font-size="12" fill="#526873" text-anchor="middle">接受率 100%，缺 10</text>
+
+    <path d="M 190 155 Q 290 85 385 123" fill="none" stroke="#c85a32" stroke-width="1.6" stroke-dasharray="4 3"/>
+    <path d="M 190 155 Q 410 70 635 141" fill="none" stroke="#c85a32" stroke-width="1.6" stroke-dasharray="4 3"/>
+  </svg>
+  <figcaption>图 2：草稿猜多出的 20 次“北”被拒绝后，不能直接按大模型原概率重抽（否则又会抽到“北”），而要按缺口 10∶10 补给“上”和“广”。</figcaption>
+</figure>
+
+<p>这就是<a href="https://arxiv.org/pdf/2211.17192">投机采样</a>的核心公式（记 <code>[z]₊ = max(z, 0)</code>）：</p>
+<pre>1. 接受概率：a(x) = min(1, p(x) / q(x))     # 猜少了全收，猜多了按比例退回
+2. 拒绝重抽：r(v) ∝ [p(v) − q(v)]₊          # 只在“缺口”里按比例补抽</pre>
+<p>算总账时，任意词 <code>v</code> 最终出现的概率 = <code>直接保留 min(p, q)</code> + <code>拒绝补入 [p − q]₊</code> = <code>p(v)</code>，分毫不差。每一步的条件分布都严丝合缝，整段回答的联合分布就和大模型完全一致。</p>
+
+<div class="panel">
+  <small>动手试一试　/　拖动滑块看“多退少补”</small>
+  <p><label for="n">草稿猜“北”的概率：<strong id="value"></strong></label><input id="n" type="range" min="0" max="90" value="70" step="1"></p>
+  <div class="note">固定草稿猜“广”为 10%，其余给“上”。色条从左到右为：北（绿）、上（黄）、广（蓝灰）。</div>
+  <div id="bars"></div>
+  <p id="explain"></p>
+  <button id="reset">恢复初始值</button>
+</div>
+
+<!-- ==================== 03 ==================== -->
+<h2 id="draft"><em>03</em>草稿怎么猜得准：EAGLE、DFlash 与 DSpark</h2>
+<p>草稿猜得越准，大模型一次通过的字越多。但这里藏着一个经典陷阱：假设大模型一半写“北京”，一半写“上海”。如果草稿模型<strong>同时并行猜两个位置</strong>，第一位“北/上”各半，第二位“京/海”各半，独立抽样就会拼出 25% 的“北海”和 25% 的“上京”——第二字有一半会白猜！</p>
+<p>为了解决“猜第二个字时，怎么知道第一个字选了啥”，三代主流架构走了三条不同的路：</p>
+
+<figure>
+  <svg viewBox="0 0 760 285" xmlns="http://www.w3.org/2000/svg" font-family="Segoe UI, Microsoft YaHei, sans-serif">
+    <rect x="10" y="10" width="740" height="265" rx="10" fill="#faf9f5"/>
+
+    <text x="28" y="42" font-size="14" fill="#006c65" font-weight="bold">① EAGLE 系列（串行递归）</text>
+    <text x="28" y="60" font-size="12" fill="#526873">猜完“北”再跑一次草稿网络猜“京”</text>
+    <rect x="280" y="28" width="54" height="32" rx="6" fill="#d9efe9" stroke="#006c65"/>
+    <text x="307" y="49" font-size="14" fill="#192f3d" text-anchor="middle" font-weight="bold">去</text>
+    <line x1="334" y1="44" x2="362" y2="44" stroke="#006c65" stroke-width="1.6"/>
+    <rect x="362" y="28" width="84" height="32" rx="6" fill="#eef3ef" stroke="#006c65"/>
+    <text x="404" y="49" font-size="12" fill="#006c65" text-anchor="middle">草稿网络</text>
+    <line x1="446" y1="44" x2="474" y2="44" stroke="#006c65" stroke-width="1.6"/>
+    <rect x="474" y="28" width="54" height="32" rx="6" fill="#fff6e0" stroke="#d49b35"/>
+    <text x="501" y="49" font-size="14" fill="#192f3d" text-anchor="middle" font-weight="bold">北</text>
+    <line x1="528" y1="44" x2="556" y2="44" stroke="#006c65" stroke-width="1.6"/>
+    <rect x="556" y="28" width="84" height="32" rx="6" fill="#eef3ef" stroke="#006c65"/>
+    <text x="598" y="49" font-size="12" fill="#006c65" text-anchor="middle">草稿网络</text>
+    <line x1="640" y1="44" x2="668" y2="44" stroke="#006c65" stroke-width="1.6"/>
+    <rect x="668" y="28" width="54" height="32" rx="6" fill="#fff6e0" stroke="#d49b35"/>
+    <text x="695" y="49" font-size="14" fill="#192f3d" text-anchor="middle" font-weight="bold">京</text>
+
+    <line x1="28" y1="84" x2="732" y2="84" stroke="#dce5e3" stroke-width="1"/>
+
+    <text x="28" y="114" font-size="14" fill="#9a6b13" font-weight="bold">② DFlash（并行一次出分）</text>
+    <text x="28" y="132" font-size="12" fill="#526873">主干只跑 1 次，但各位置独立抽样</text>
+    <rect x="280" y="98" width="290" height="30" rx="6" fill="#eef3ef" stroke="#9a6b13"/>
+    <text x="425" y="118" font-size="12.5" fill="#9a6b13" text-anchor="middle" font-weight="bold">草稿主干 1 次前向（输入：去 [空] [空] [空]）</text>
+    <line x1="330" y1="128" x2="330" y2="146" stroke="#9a6b13" stroke-width="1.5"/>
+    <line x1="425" y1="128" x2="425" y2="146" stroke="#9a6b13" stroke-width="1.5"/>
+    <line x1="520" y1="128" x2="520" y2="146" stroke="#9a6b13" stroke-width="1.5"/>
+    <rect x="303" y="146" width="54" height="28" rx="6" fill="#fff6e0" stroke="#d49b35"/>
+    <text x="330" y="165" font-size="13.5" fill="#192f3d" text-anchor="middle" font-weight="bold">北</text>
+    <rect x="398" y="146" width="54" height="28" rx="6" fill="#fdece8" stroke="#c85a32"/>
+    <text x="425" y="165" font-size="13.5" fill="#c85a32" text-anchor="middle" font-weight="bold">海？</text>
+    <rect x="493" y="146" width="54" height="28" rx="6" fill="#fff6e0" stroke="#d49b35"/>
+    <text x="520" y="165" font-size="13.5" fill="#192f3d" text-anchor="middle" font-weight="bold">站</text>
+    <text x="650" y="164" font-size="12" fill="#c85a32" text-anchor="middle">易拼出“北海”</text>
+
+    <line x1="28" y1="190" x2="732" y2="190" stroke="#dce5e3" stroke-width="1"/>
+
+    <text x="28" y="218" font-size="14" fill="#10766e" font-weight="bold">③ DSpark（并行 + Markov Head）</text>
+    <text x="28" y="236" font-size="12" fill="#526873">主干只跑 1 次，抽样时用前词轻量修正</text>
+    <rect x="280" y="202" width="290" height="28" rx="6" fill="#d9efe9" stroke="#10766e"/>
+    <text x="425" y="221" font-size="12.5" fill="#10766e" text-anchor="middle" font-weight="bold">草稿主干 1 次前向 → 输出基础分 U₁ U₂ U₃</text>
+    <line x1="330" y1="230" x2="330" y2="242" stroke="#10766e" stroke-width="1.5"/>
+    <line x1="425" y1="230" x2="425" y2="242" stroke="#10766e" stroke-width="1.5"/>
+    <line x1="520" y1="230" x2="520" y2="242" stroke="#10766e" stroke-width="1.5"/>
+    <rect x="303" y="242" width="54" height="26" rx="6" fill="#10766e"/>
+    <text x="330" y="260" font-size="13.5" fill="#fff" text-anchor="middle" font-weight="bold">北</text>
+    <line x1="357" y1="255" x2="394" y2="255" stroke="#c85a32" stroke-width="1.8"/>
+    <polygon points="398,255 391,251 391,259" fill="#c85a32"/>
+    <rect x="398" y="242" width="54" height="26" rx="6" fill="#10766e"/>
+    <text x="425" y="260" font-size="13.5" fill="#fff" text-anchor="middle" font-weight="bold">京</text>
+    <line x1="452" y1="255" x2="489" y2="255" stroke="#c85a32" stroke-width="1.8"/>
+    <polygon points="493,255 486,251 486,259" fill="#c85a32"/>
+    <rect x="493" y="242" width="54" height="26" rx="6" fill="#10766e"/>
+    <text x="520" y="260" font-size="13.5" fill="#fff" text-anchor="middle" font-weight="bold">站</text>
+    <text x="650" y="259" font-size="12" fill="#10766e" text-anchor="middle">低秩查表修正，快且准</text>
+  </svg>
+  <figcaption>图 3：三种草稿架构对比。DSpark 用一个极轻量的 Markov Head（低秩查表矩阵）把“前一个字”的偏好加到下一位分数上，兼顾速度与准确率。</figcaption>
+</figure>
+
+<table>
+  <tr><th>架构</th><th>怎么利用前一个字</th><th>优点</th><th>代价</th></tr>
+  <tr><td><a href="https://arxiv.org/pdf/2503.01840">EAGLE 系列</a></td><td>把刚猜的字送回草稿网络再算一次</td><td>上下文最全、可做树状多分支</td><td>猜几个字就要串行跑几遍草稿网络</td></tr>
+  <tr><td><a href="https://arxiv.org/pdf/2602.06036">DFlash</a></td><td>块内双向注意力，1 次前向同时出分</td><td>草稿极快（只需 1 次前向）</td><td>抽样互相独立，分支多时容易拼错词</td></tr>
+  <tr><td><a href="https://arxiv.org/pdf/2607.05147">DSpark</a></td><td>1 次并行出基础分 + Markov Head 按前词修正</td><td>主干只跑 1 次，且大幅提升相邻词命中率</td><td>只看前 1 个词的偏置；需额外配 Confidence Head</td></tr>
+</table>
+
+<p class="note">小知识：DSpark 的 Markov Head 不直接存一张 V×V 的超大转移表，而是拆成两张小表 <code>W₁[V, r]</code> 和 <code>W₂[r, V]</code>（默认秩 r=256），每次只查一行向量做一次轻量投影，开销远小于重跑草稿网络。</p>
+
+<!-- ==================== 04 ==================== -->
+<h2 id="cost"><em>04</em>多猜一个字，一定能更快吗？</h2>
+<p>不一定。因为验证是<strong>连坐制</strong>：只要前面的“京”没通过，哪怕后面的“站”猜得再准也直接作废。假设三个字的条件通过率分别是 0.9、0.8、0.5：</p>
+<ul>
+  <li>只验前 2 个字：每轮平均提交 <code>1 + 0.9 + 0.9×0.8 = 2.62</code> 个字。</li>
+  <li>多验第 3 个字：每轮平均提交 <code>2.62 + 0.9×0.8×0.5 = 2.98</code> 个字（只多赚 0.36 个字）。</li>
+</ul>
+<p>如果多验 1 个字让整轮耗时从 10ms 涨到 12ms，那单请求速度反而会从 <strong>262 token/s 降到 248 token/s</strong>。</p>
+<p><strong>经验规律：</strong>小批量（低并发）时，GPU/NPU 主要在等权重从显存搬进来，顺手多验几个字几乎不加时间，投机解码收益极大；大批量（高并发）时，算力已经吃满，多验低概率的尾部草稿反而会拖慢全局吞吐。</p>
+
+<!-- ==================== 05 ==================== -->
+<h2 id="layout"><em>05</em>工程落地：SGLang 里的 static 与 compact</h2>
+<p>在真实推理引擎（如 SGLang 运行 DeepSeek V4.1 DSpark）里，一批请求往往难易不均：请求 A（“去北京站”）很好猜，请求 B（“吃西红柿”）从第二个字就开始发散。如果统一按最大长度验证，B 的尾部算力就白白浪费了。</p>
+<p>SGLang 用 <code>SGLANG_RAGGED_VERIFY_MODE</code> 提供两种验证布局：</p>
+
+<figure>
+  <svg viewBox="0 0 760 220" xmlns="http://www.w3.org/2000/svg" font-family="Segoe UI, Microsoft YaHei, sans-serif">
+    <rect x="10" y="10" width="740" height="200" rx="10" fill="#faf9f5"/>
+
+    <text x="28" y="42" font-size="14" fill="#192f3d" font-weight="bold">static 模式（固定等长，共 8 行）</text>
+    <text x="28" y="60" font-size="12" fill="#526873">简单规整，但低置信度位置也照验不误</text>
+
+    <g transform="translate(280,26)">
+      <rect x="0" y="0" width="46" height="36" rx="5" fill="#d9efe9" stroke="#006c65"/><text x="23" y="23" font-size="14" text-anchor="middle">去</text>
+      <rect x="52" y="0" width="46" height="36" rx="5" fill="#fff6e0" stroke="#d49b35"/><text x="75" y="23" font-size="14" text-anchor="middle">北</text>
+      <rect x="104" y="0" width="46" height="36" rx="5" fill="#fff6e0" stroke="#d49b35"/><text x="127" y="23" font-size="14" text-anchor="middle">京</text>
+      <rect x="156" y="0" width="46" height="36" rx="5" fill="#fff6e0" stroke="#d49b35"/><text x="179" y="23" font-size="14" text-anchor="middle">站</text>
+      <text x="101" y="52" font-size="11.5" fill="#006c65" text-anchor="middle">请求 A（4 行）</text>
+
+      <rect x="224" y="0" width="46" height="36" rx="5" fill="#d9efe9" stroke="#006c65"/><text x="247" y="23" font-size="14" text-anchor="middle">吃</text>
+      <rect x="276" y="0" width="46" height="36" rx="5" fill="#fff6e0" stroke="#d49b35"/><text x="299" y="23" font-size="14" text-anchor="middle">西</text>
+      <rect x="328" y="0" width="46" height="36" rx="5" fill="#fdece8" stroke="#c85a32"/><text x="351" y="23" font-size="14" fill="#c85a32" text-anchor="middle">红</text>
+      <rect x="380" y="0" width="46" height="36" rx="5" fill="#fdece8" stroke="#c85a32"/><text x="403" y="23" font-size="14" fill="#c85a32" text-anchor="middle">柿</text>
+      <text x="325" y="52" font-size="11.5" fill="#c85a32" text-anchor="middle">请求 B（4 行，后 2 行易白算）</text>
+    </g>
+
+    <line x1="28" y1="104" x2="732" y2="104" stroke="#dce5e3" stroke-width="1"/>
+
+    <text x="28" y="136" font-size="14" fill="#006c65" font-weight="bold">compact 模式（按需裁剪，共 6 行）</text>
+    <text x="28" y="154" font-size="12" fill="#526873">置信度低的尾部直接砍掉，省下验证算力</text>
+
+    <g transform="translate(280,120)">
+      <rect x="0" y="0" width="46" height="36" rx="5" fill="#d9efe9" stroke="#006c65"/><text x="23" y="23" font-size="14" text-anchor="middle">去</text>
+      <rect x="52" y="0" width="46" height="36" rx="5" fill="#fff6e0" stroke="#d49b35"/><text x="75" y="23" font-size="14" text-anchor="middle">北</text>
+      <rect x="104" y="0" width="46" height="36" rx="5" fill="#fff6e0" stroke="#d49b35"/><text x="127" y="23" font-size="14" text-anchor="middle">京</text>
+      <rect x="156" y="0" width="46" height="36" rx="5" fill="#fff6e0" stroke="#d49b35"/><text x="179" y="23" font-size="14" text-anchor="middle">站</text>
+      <text x="101" y="52" font-size="11.5" fill="#006c65" text-anchor="middle">请求 A（4 行）</text>
+
+      <rect x="224" y="0" width="46" height="36" rx="5" fill="#d9efe9" stroke="#006c65"/><text x="247" y="23" font-size="14" text-anchor="middle">吃</text>
+      <rect x="276" y="0" width="46" height="36" rx="5" fill="#fff6e0" stroke="#d49b35"/><text x="299" y="23" font-size="14" text-anchor="middle">西</text>
+      <rect x="328" y="0" width="98" height="36" rx="5" fill="#f1f3f4" stroke="#b0bec5" stroke-dasharray="4 3"/>
+      <text x="377" y="23" font-size="12" fill="#78909c" text-anchor="middle">已裁剪（不送大模型）</text>
+      <text x="273" y="52" font-size="11.5" fill="#006c65" text-anchor="middle">请求 B（2 行）</text>
+    </g>
+  </svg>
+  <figcaption>图 4：static 与 compact 布局对比。compact 把每条请求的验证长度压紧，避免为低概率草稿买单。</figcaption>
+</figure>
+
+<p><strong>compact 怎么决定给每条请求分几行？</strong>核心只需三步：</p>
+<ol>
+  <li><strong>打分：</strong>DSpark 的 <code>Confidence Head</code> 预测每个草稿位置“前面都通过时，自己也能通过”的概率，再沿前缀连乘得到<strong>存活概率</strong>（越靠后越低）。</li>
+  <li><strong>定总预算：</strong>调度器结合实测的耗时表（SPS 表），算出“总共多验 <code>k</code> 行”时，<code>预计产出 token 数 / 本轮耗时</code> 在哪里达到峰值，确定整批预算 <code>k</code>。</li>
+  <li><strong>挑最值钱的：</strong>把整批所有请求的草稿位置按存活概率从高到低排序，取前 <code>k</code> 个名额分给各请求，加上各自的锚点（1 行），就得到每条请求的验证长度 <code>verify_lens</code>。</li>
+</ol>
+
+<p class="note">注：读 SGLang 日志时有两个新手易错点——① <code>--speculative-num-draft-tokens 4</code> 表示验证宽度 K=4（1 个锚点 + 3 个新猜的字）；② <code>accept_lens</code> 记录的是本轮总提交数（包含纠正词或 bonus token），不是纯草稿命中数。</p>
+
+</main>
+<script>
+const slider = document.querySelector('#n');
+function render() {
+  const p = [50, 30, 20];
+  const q = [+slider.value, 90 - slider.value, 10];
+  const keep = p.map((v, i) => Math.min(v, q[i]));
+  const d = 100 - keep.reduce((a, b) => a + b, 0);
+  const gap = p.map((v, i) => v - keep[i]);
+  document.querySelector('#value').textContent = q[0] + '%';
+  function row(name, v) {
+    return name + '　' + v.map(x => +x.toFixed(1)).join(' / ') +
+      '<div class="bar"><i style="width:' + v[0] + '%"></i><b style="width:' + v[1] + '%"></b><u style="width:' + v[2] + '%"></u></div>';
+  }
+  document.querySelector('#bars').innerHTML =
+    row('草稿分布', q) +
+    row('错误做法（拒绝后直接按 p 重抽）', keep.map((v, i) => v + d * p[i] / 100)) +
+    row('正确做法（按缺口补抽）', keep.map((v, i) => v + gap[i]));
+  document.querySelector('#explain').textContent =
+    '每 100 次平均接受 ' + (100 - d) + ' 次、拒绝 ' + d + ' 次。拒绝后按北、上、广各自的缺口 ' + gap.join(' ∶ ') + ' 补抽，最终严格等于 50 / 30 / 20。';
+}
+slider.oninput = render;
+document.querySelector('#reset').onclick = () => { slider.value = 70; render(); };
+render();
+</script>
+{% include post-nav.html standalone=true %}
+</body>
+</html>
