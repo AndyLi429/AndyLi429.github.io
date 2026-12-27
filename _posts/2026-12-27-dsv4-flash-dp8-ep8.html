@@ -1,0 +1,288 @@
+---
+layout: false
+title: "昇腾 DeepSeek-V4-Flash：同一批 8 张卡，怎样从 DP8 切到 EP8？"
+date: 2026-12-27 20:10:00 +0800
+categories: [AI, 推理优化]
+tags: [deepseek-v4, ascend, npu, dp, ep, moe, sglang]
+permalink: /posts/dsv4-flash-dp8-ep8/
+description: "用 3 张图解和八卡交互实验，从零讲清昇腾 NPU 上 DeepSeek-V4-Flash 的 Attention DP8 与 MoE EP8 如何交接，以及 Decode 为何难跑满。"
+excerpt: "在 0 号卡打断点，进 Attention 是 16 行，进 MoE 变成 96 行，出来又变回 16 行。一文图解 8 卡 DP8 与 EP8 的双重身份、数据流转与权重复用差异。"
+---
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>昇腾 DeepSeek-V4-Flash ｜ DP8 与 EP8 的一次交接（新手图解）</title>
+<link rel="canonical" href="https://andyli429.github.io/posts/dsv4-flash-dp8-ep8/">
+<meta name="description" content="用 3 张图解和八卡交互实验，从零讲清昇腾 NPU 上 DeepSeek-V4-Flash 的 Attention DP8 与 MoE EP8 如何交接，以及 Decode 为何难跑满。">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#faf9f5;color:#1b3038;font:17px/1.85 system-ui,-apple-system,"Microsoft YaHei",sans-serif}
+main,header{max-width:860px;margin:auto;padding:0 24px}
+header{padding-top:56px}
+h1,h2,h3{line-height:1.35;letter-spacing:-.02em}
+h1{font-size:clamp(28px,5vw,42px);margin:12px 0 16px}
+h2{margin:56px 0 20px;border-top:1px solid #cddad6;padding-top:20px;font-size:24px}
+h3{margin:28px 0 12px;font-size:19px}
+b,a,summary,small{color:#006960}
+a{text-underline-offset:4px}
+small{font:bold 13px monospace;letter-spacing:.08em}
+nav{display:flex;flex-wrap:wrap;gap:14px;font-size:15px;padding:10px 0}
+p{margin:14px 0}
+ul{padding-left:20px;margin:12px 0}
+li{margin:8px 0}
+code{font:.9em Consolas,monospace;background:#ebf2ee;padding:2px 5px;border-radius:4px;color:#103e42}
+aside,details{margin:20px 0;padding:16px 20px;background:#edf3ef;border-radius:10px}
+summary{cursor:pointer;font-weight:bold}
+figure{margin:22px 0;padding:18px;background:#fff;border:1px solid #d5e2de;border-radius:12px;overflow:auto}
+figcaption{color:#496067;font-size:13.5px;margin-top:12px;text-align:center}
+svg{display:block;width:100%;height:auto;max-width:780px;margin:auto}
+table{width:100%;border-collapse:collapse;font-size:15px;line-height:1.6}
+th,td{border-bottom:1px solid #ced8d4;text-align:left;padding:10px 8px;vertical-align:top}
+th{color:#006960}
+.scroll{overflow:auto;margin:16px 0}
+.scroll table{min-width:520px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin:18px 0}
+.card{background:#fff;border:1px solid #d5e2de;border-radius:10px;padding:14px 16px}
+.card b{display:block;margin-bottom:6px;font-size:15.5px}
+.card p{margin:0;font-size:14.5px;color:#395057;line-height:1.65}
+.math{font:15.5px/1.8 Consolas,monospace;padding:14px 16px;background:#f2eee2;border-left:3px solid #bd7928;border-radius:0 8px 8px 0;margin:16px 0}
+.lab{background:#fff;border:1px solid #c8d7d3;padding:20px;border-radius:12px;margin:22px 0}
+.controls{display:flex;flex-wrap:wrap;gap:14px;margin-bottom:14px}
+select{font:14px inherit;color:#005d56;background:#edf5f2;border:1px solid #8baca7;border-radius:6px;padding:6px 10px;cursor:pointer;margin-top:4px}
+label,.note,footer{font-size:13.5px;color:#496067}
+.matrix td,.matrix th{text-align:center;padding:7px 5px;font-variant-numeric:tabular-nums}
+.matrix td{border:2px solid #fff;border-radius:4px}
+footer{margin:44px 0 36px;padding-top:18px;border-top:1px solid #cddad6}
+@media(max-width:600px){body{font-size:16px}header,main{padding-left:16px;padding-right:16px}figure,.lab{padding:14px}h2{font-size:21px}}
+</style>
+</head>
+<body>
+
+<header>
+  <small>ASCEND　/　DEEPSEEK-V4-FLASH　/　01</small>
+  <h1>同一批 8 张卡，怎样从 DP8 切到 EP8？</h1>
+  <p>在 0 号卡上打三个断点：进 Attention 时是 <b>16 行</b>，进 MoE 专家时变成 <b>96 行</b>，回到下一层又变回 <b>16 行</b>。多出来的 80 行从哪来？这篇用 3 张图和 1 个交互实验，把 8 卡之间的交接讲清楚。</p>
+  <nav>
+    <a href="/">← 博客首页</a>
+    <a href="#roles">1. 双重身份</a>
+    <a href="#flow">2. 单层流转</a>
+    <a href="#matrix">3. 八卡实验</a>
+    <a href="#why">4. Decode 为何难跑满</a>
+    <a href="/posts/dsv4-flash-pd-router/">下篇：PD 分离与 Router →</a>
+  </nav>
+</header>
+
+<main>
+  <aside class="note">
+    <b>设定：</b>单机 8 张昇腾 NPU，配置 <code>--tp-size 8 --attn-dp-size 8 --ep-size 8</code>，共 128 条请求（每卡 16 条，每条 Prompt 256 token），以 DeepSeek-V4-Flash 的常规 MoE 层（256 个路由专家，每 token 选 Top-6 + 1 个本地共享专家）为例。
+  </aside>
+
+  <!-- Section 1 -->
+  <h2 id="roles">01　每张卡都有“双重身份”</h2>
+  <p>一句话先记住结论：<b>请求和 KV Cache 永远归原卡管，不搬家；跨卡传递的只是这一层待算的 token 向量和专家结果。</b></p>
+
+  <figure>
+    <svg viewBox="0 0 760 220" xmlns="http://www.w3.org/2000/svg" font-family="system-ui,'Microsoft YaHei',sans-serif">
+      <!-- Left: DP8 -->
+      <rect x="16" y="14" width="330" height="190" rx="12" fill="#e6f4f1" stroke="#006960" stroke-width="1.6"/>
+      <text x="181" y="42" text-anchor="middle" font-size="15" font-weight="bold" fill="#006960">Attention 阶段：DP8（各算各的）</text>
+      <text x="181" y="64" text-anchor="middle" font-size="12" fill="#395057">每张卡拿齐 64 个头，独立管 16 条请求 + KV</text>
+
+      <rect x="34" y="80" width="294" height="28" rx="6" fill="#fff" stroke="#8baca7"/>
+      <text x="181" y="99" text-anchor="middle" font-size="12.5" fill="#1b3038">r0：请求 000 ~ 015（本地 KV）</text>
+
+      <rect x="34" y="116" width="294" height="28" rx="6" fill="#fff" stroke="#8baca7"/>
+      <text x="181" y="135" text-anchor="middle" font-size="12.5" fill="#1b3038">r1：请求 016 ~ 031（本地 KV）</text>
+
+      <rect x="34" y="152" width="294" height="28" rx="6" fill="#fff" stroke="#8baca7" stroke-dasharray="4,3"/>
+      <text x="181" y="171" text-anchor="middle" font-size="12" fill="#496067">…… r2 ~ r7 各管 16 条，互不通信</text>
+
+      <!-- Middle arrow -->
+      <text x="380" y="98" text-anchor="middle" font-size="22" font-weight="bold" fill="#bd7928">⇄</text>
+      <text x="380" y="122" text-anchor="middle" font-size="11.5" font-weight="bold" fill="#9c6118">同一批</text>
+      <text x="380" y="138" text-anchor="middle" font-size="11.5" font-weight="bold" fill="#9c6118">8 张卡</text>
+
+      <!-- Right: EP8 -->
+      <rect x="414" y="14" width="330" height="190" rx="12" fill="#fdf6ec" stroke="#bd7928" stroke-width="1.6"/>
+      <text x="579" y="42" text-anchor="middle" font-size="15" font-weight="bold" fill="#9c6118">MoE 阶段：EP8（拼团算专家）</text>
+      <text x="579" y="64" text-anchor="middle" font-size="12" fill="#5c4728">256 个专家平分，每张卡托管 32 个完整专家</text>
+
+      <rect x="432" y="80" width="294" height="28" rx="6" fill="#fff" stroke="#d9b37c"/>
+      <text x="579" y="99" text-anchor="middle" font-size="12.5" fill="#1b3038">r0：托管专家 E000 ~ E031</text>
+
+      <rect x="432" y="116" width="294" height="28" rx="6" fill="#fff" stroke="#d9b37c"/>
+      <text x="579" y="135" text-anchor="middle" font-size="12.5" fill="#1b3038">r1：托管专家 E032 ~ E063</text>
+
+      <rect x="432" y="152" width="294" height="28" rx="6" fill="#fff" stroke="#d9b37c" stroke-dasharray="4,3"/>
+      <text x="579" y="171" text-anchor="middle" font-size="12" fill="#5c4728">…… r2 ~ r7 各管 32 个，All-to-All 互助</text>
+    </svg>
+    <figcaption>图 1：同一批 8 张卡在每一层里切换两次角色——做 Attention 时各管各的请求，做 MoE 时各管各的专家。</figcaption>
+  </figure>
+
+  <div class="cards">
+    <div class="card">
+      <b>Attention：不跨卡</b>
+      <p>V4-Flash 的 C128 稀疏注意力只看本请求最近 128 个原始 token + 每 128 个压缩出的摘要，全部在本卡完成。</p>
+    </div>
+    <div class="card">
+      <b>MoE：跨卡 Dispatch / Combine</b>
+      <p>每个 token 选 6 个专家。专家在哪张卡，就把向量发过去算，算完再按权重传回原卡求和。</p>
+    </div>
+    <div class="card">
+      <b>共享专家：留在本卡</b>
+      <p>除了 Top-6 路由专家，每张卡还留了 1 份共享专家，直接本地算完并加到结果里，不走跨卡通信。</p>
+    </div>
+  </div>
+
+  <!-- Section 2 -->
+  <h2 id="flow">02　单层里，16 行怎么变成 96 行又变回 16 行？</h2>
+  <p>以 Decode 阶段为例：0 号卡本轮有 <b>16 个新 token</b>。每个 token 选 6 个专家，所以 0 号卡一共要发出 <b>16 × 6 = 96 份计算委托</b>（其中大约 1/8 刚好落在本卡，7/8 发给另外 7 张卡）。</p>
+
+  <figure>
+    <svg viewBox="0 0 760 155" xmlns="http://www.w3.org/2000/svg" font-family="system-ui,'Microsoft YaHei',sans-serif">
+      <defs>
+        <marker id="a1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0,1 L9,5 L0,9 z" fill="#006960"/>
+        </marker>
+      </defs>
+      <rect x="10" y="26" width="125" height="90" rx="10" fill="#e6f4f1" stroke="#006960" stroke-width="1.5"/>
+      <text x="72" y="54" text-anchor="middle" font-size="13" font-weight="bold" fill="#006960">① 本卡 Attention</text>
+      <text x="72" y="76" text-anchor="middle" font-size="12" fill="#1b3038">Decode: 16 行</text>
+      <text x="72" y="96" text-anchor="middle" font-size="11" fill="#496067">Prefill: 4096 行</text>
+
+      <line x1="135" y1="71" x2="162" y2="71" stroke="#006960" stroke-width="2" marker-end="url(#a1)"/>
+
+      <rect x="167" y="26" width="132" height="90" rx="10" fill="#fff" stroke="#006960" stroke-width="1.5"/>
+      <text x="233" y="54" text-anchor="middle" font-size="13" font-weight="bold" fill="#1b3038">② Top-6 路由</text>
+      <text x="233" y="76" text-anchor="middle" font-size="12" fill="#006960">1 行 → 6 路分派</text>
+      <text x="233" y="96" text-anchor="middle" font-size="11" fill="#496067">16→96 / 4096→24576</text>
+
+      <line x1="299" y1="71" x2="326" y2="71" stroke="#006960" stroke-width="2" marker-end="url(#a1)"/>
+
+      <rect x="331" y="26" width="136" height="90" rx="10" fill="#fdf6ec" stroke="#bd7928" stroke-width="1.6"/>
+      <text x="399" y="54" text-anchor="middle" font-size="13" font-weight="bold" fill="#9c6118">③ Dispatch + 专家</text>
+      <text x="399" y="76" text-anchor="middle" font-size="12" fill="#1b3038">All-to-All 发往目标卡</text>
+      <text x="399" y="96" text-anchor="middle" font-size="11" fill="#6b5130">目标卡用 GMM 批量算</text>
+
+      <line x1="467" y1="71" x2="494" y2="71" stroke="#006960" stroke-width="2" marker-end="url(#a1)"/>
+
+      <rect x="499" y="26" width="128" height="90" rx="10" fill="#15333c"/>
+      <text x="563" y="54" text-anchor="middle" font-size="13" font-weight="bold" fill="#fff">④ Combine</text>
+      <text x="563" y="76" text-anchor="middle" font-size="11.5" fill="#b8ded6">结果传回原卡</text>
+      <text x="563" y="96" text-anchor="middle" font-size="11" fill="#8ec2b7">6 路加权 + 共享专家</text>
+
+      <line x1="627" y1="71" x2="654" y2="71" stroke="#006960" stroke-width="2" marker-end="url(#a1)"/>
+
+      <rect x="659" y="26" width="90" height="90" rx="10" fill="#e6f4f1" stroke="#006960" stroke-width="1.5"/>
+      <text x="704" y="58" text-anchor="middle" font-size="13" font-weight="bold" fill="#006960">回到原行数</text>
+      <text x="704" y="80" text-anchor="middle" font-size="12" fill="#1b3038">16 行</text>
+      <text x="704" y="98" text-anchor="middle" font-size="11" fill="#496067">进下一层</text>
+    </svg>
+    <figcaption>图 2：单层数据流。虽然中间跨卡展开成了 6 倍行数，但 Combine 完成后每张卡永远回到自己原本的请求数。</figcaption>
+  </figure>
+
+  <div class="scroll">
+    <table>
+      <tr><th>对比维度（单卡）</th><th>Prefill（每条 256 token）</th><th>Decode（每条吐 1 个新字）</th></tr>
+      <tr><td>本轮输入行数 T</td><td>16 × 256 = <b>4096 行</b></td><td>16 × 1 = <b>16 行</b></td></tr>
+      <tr><td>Top-6 展开分派数（6T）</td><td><b>24576 行</b></td><td><b>96 行</b></td></tr>
+      <tr><td>均衡时，单个专家算几行</td><td>24576 ÷ 32 = <b>768 行</b></td><td>96 ÷ 32 = <b>3 行</b></td></tr>
+      <tr><td>昇腾通信路径</td><td>变长 <code>all_to_all_single</code></td><td>低延迟融合算子 MC2 (<code>dispatch_v2 / combine_v2</code>)</td></tr>
+    </table>
+  </div>
+
+  <!-- Section 3 -->
+  <h2 id="matrix">03　八卡交互实验：谁发得多，谁算得多？</h2>
+  <p>下面的矩阵展示了 8 张卡之间互相派活的情况：<b>横看一行</b>是这张卡发出去多少行；<b>竖看一列</b>是这张卡的专家替大家算了多少行；<b>黄色对角线</b>是留在本地算的。试着切到 <b>r1 热点</b> 看看会发生什么：</p>
+
+  <div class="lab">
+    <div class="controls">
+      <label>阶段<br><select id="stage"><option value="16">Decode（每卡 16 行）</option><option value="4096">Prefill（每卡 4096 行）</option></select></label>
+      <label>路由分布<br><select id="sk"><option value="0">完全均衡</option><option value="1">r1 变成热点</option></select></label>
+      <label>观察设备<br><select id="rank"></select></label>
+      <label>通信精度<br><select id="bytes"><option value="2">BF16 发 / BF16 回</option><option value="1">INT8 发 / BF16 回</option></select></label>
+    </div>
+    <output id="grid"></output>
+    <p class="note">提示：切换到「r1 热点」后，r1 要算 144 行，r0 只算 48 行，但所有卡都必须在 Combine 等 r1 算完——这就是 EP 负载不均拖慢整组的原因。</p>
+  </div>
+
+  <!-- Section 4 -->
+  <h2 id="why">04　为什么 Decode 计算少了，卡反而更难跑满？</h2>
+  <p>同样是每张卡上的 32 个路由专家（BF16 等效权重共 <b>768 MiB</b>），每跑一层都要把权重从显存（HBM）搬进计算单元一次。看看两阶段的“性价比”差距：</p>
+
+  <figure>
+    <svg viewBox="0 0 760 165" xmlns="http://www.w3.org/2000/svg" font-family="system-ui,'Microsoft YaHei',sans-serif">
+      <!-- Prefill -->
+      <rect x="16" y="16" width="350" height="132" rx="10" fill="#e6f4f1" stroke="#006960" stroke-width="1.5"/>
+      <text x="191" y="42" text-anchor="middle" font-size="14.5" font-weight="bold" fill="#006960">Prefill：算力打满（Compute-bound）</text>
+      <text x="191" y="68" text-anchor="middle" font-size="12.5" fill="#1b3038">搬 1 次权重（768 MiB）→ 每专家算 <b>768 行</b></text>
+      <rect x="44" y="84" width="294" height="22" rx="5" fill="#006960"/>
+      <text x="191" y="99" text-anchor="middle" font-size="11.5" fill="#fff">权重复用 768 次 · 计算强度 512 FLOP/B</text>
+      <text x="191" y="132" text-anchor="middle" font-size="12" fill="#395057">搬一次显存干很多活，NPU 算力利用率高</text>
+
+      <!-- Decode -->
+      <rect x="394" y="16" width="350" height="132" rx="10" fill="#fdf6ec" stroke="#bd7928" stroke-width="1.5"/>
+      <text x="569" y="42" text-anchor="middle" font-size="14.5" font-weight="bold" fill="#9c6118">Decode：显存受限（Memory-bound）</text>
+      <text x="569" y="68" text-anchor="middle" font-size="12.5" fill="#1b3038">搬 1 次权重（768 MiB）→ 每专家只算 <b>3 行</b></text>
+      <rect x="422" y="84" width="294" height="22" rx="5" fill="#f3e5cf"/>
+      <rect x="422" y="84" width="18" height="22" rx="5" fill="#bd7928"/>
+      <text x="569" y="99" text-anchor="middle" font-size="11.5" fill="#6b5130">权重复用仅 3 次 · 计算强度 ≈ 3 FLOP/B</text>
+      <text x="569" y="132" text-anchor="middle" font-size="12" fill="#6b5130">大把时间花在搬权重和等小包通信上</text>
+    </svg>
+    <figcaption>图 3：为什么同样是 8 张卡，Prefill 像大货车拉满货，Decode 像大货车只拉 3 个快递。</figcaption>
+  </figure>
+
+  <aside>
+    <b>3 个实用的直觉结论（面试/调优常问）：</b>
+    <ul>
+      <li><b>Prompt 翻倍</b>：Prefill 专家行数翻倍，但 Decode 专家行数依然是 3 行（只增加 KV 读取量）。</li>
+      <li><b>每卡并发从 16 提到 32</b>：Decode 每专家行数直接从 3 变 6，矩阵变厚、吞吐明显提升。</li>
+      <li><b>总请求 128 不变，只把 EP8 扩成 EP16</b>：全组总分派还是 128 × 6 = 768 行，分给 256 个专家，每专家依然只有 3 行。</li>
+    </ul>
+  </aside>
+
+  <!-- Section 5 -->
+  <h2 id="check">05　核对三个等式 + 源码入口</h2>
+  <p>无论你调什么配置，只要检查下面三个守恒等式，就能确认 DP8 ↔ EP8 的 shape 没有算错：</p>
+  <div class="math">
+    ① 所有卡发出的分派总数 = 6 × ΣTᵣ<br>
+    ② 所有卡实际执行的专家行数之和 = 6 × ΣTᵣ<br>
+    ③ Combine 完成后，每张卡永远回到自己原本的 Tᵣ 行
+  </div>
+
+  <details>
+    <summary>SGLang 关键源码位置（方便打断点对照）</summary>
+    <ul>
+      <li>并行组与 Batch 初始化：<code>python/sglang/srt/distributed/parallel_state.py</code>、<code>forward_batch_info.py</code></li>
+      <li>V4 模型与昇腾注意力后端：<code>python/sglang/srt/models/deepseek_v4.py</code>、<code>hardware_backend/npu/attention/ascend_dsv4_backend.py</code></li>
+      <li>昇腾 MoE 分派与执行：<code>layers/moe/token_dispatcher/ascend_ops.py</code>、<code>layers/moe/moe_runner/ascend.py</code></li>
+    </ul>
+  </details>
+
+  <footer>
+    <a href="/posts/dsv4-flash-pd-router/">下一篇：把 Prefill 和 Decode 拆开，机器怎么分？（PD 配比计算器与 Router） →</a>
+  </footer>
+</main>
+
+<script>
+const el=id=>document.getElementById(id),v=id=>Number(el(id).value),ids=Array.from({length:8},(_,i)=>i),sum=x=>x.reduce((a,b)=>a+b,0);
+el('rank').innerHTML=ids.map(i=>'<option value="'+i+'">r'+i+'</option>').join('');
+function update(){
+  const T=v('stage'),r=v('rank'),n=T*6/8,s=v('sk'),b=v('bytes');
+  const N=ids.map(i=>ids.map(j=>n*(1+s*(j===0?-.5:j===1?.5:0))));
+  const totals=ids.map(j=>sum(N.map(row=>row[j]))),R=totals[r],D=T*6-N[r][r],U=R-N[r][r];
+  const mib=x=>(x*4096/1048576).toFixed(3).replace(/\.?0+$/,'');
+  el('grid').innerHTML=
+    '<div class="scroll"><table class="matrix"><tr><th>源 ↓ / 目 →</th>'+ids.map(i=>'<th>r'+i+'</th>').join('')+'<th>共发起</th></tr>'+
+    N.map((row,i)=>'<tr><th>r'+i+'</th>'+row.map((x,j)=>'<td style="background:'+(i===j?'#f8dfaa':i===r||j===r?'#cce8e0':'rgba(0,105,96,'+(x/n*.12)+')')+'">'+x+'</td>').join('')+'<th>'+sum(row)+'</th></tr>').join('')+
+    '<tr><th>共执行</th>'+totals.map(t=>'<th>'+t+'</th>').join('')+'<th>'+sum(totals)+'</th></tr></table></div>'+
+    '<p><b>r'+r+'</b> 发起 <b>'+T*6+'</b> 行（其中 <b>'+D+'</b> 行发往别卡）；作为专家卡共执行 <b>'+R+'</b> 行（其中 <b>'+U+'</b> 行需传回）。</p>'+
+    '<p>单层通信量：发送 <b>'+mib(D*b+U*2)+' MiB</b>，接收 <b>'+mib(U*b+D*2)+' MiB</b>；合并后回到 <code>['+T+', 4096]</code>。</p>';
+}
+document.querySelectorAll('select').forEach(x=>x.onchange=update);
+update();
+</script>
+</body>
+</html>
